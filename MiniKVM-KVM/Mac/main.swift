@@ -17,7 +17,12 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var rx = false, rxKeys = 0, rxStart = 0.0, rxLast = 0.0
     var rxTimer: Timer?
     var running = false, smoothOn = false, gen = 0
-    var fontSize: CGFloat = 18
+    var localOn = false, wSent = 0, wDrawn = 0
+    var smoother = Smoother()
+    weak var wheelSV: NSScrollView?
+    var wheelTimer: Timer?
+    let wheelInfo = NSTextField(labelWithString: "")
+    var fontSize: CGFloat = 22
     var apps: [NSRunningApplication] = []
     let draftSV = NSTextView.scrollableTextView()
     let respSV = NSTextView.scrollableTextView()
@@ -46,7 +51,10 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         resp.isEditable = false
         applyFont()
         status.font = .systemFont(ofSize: 14)
-        pxPop.addItems(withTitles: ["1段 40px", "1段 80px", "1段 120px", "1段 160px"]); pxPop.selectItem(at: 1)
+        wheelInfo.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); wheelInfo.textColor = .secondaryLabelColor
+        wheelInfo.lineBreakMode = .byTruncatingTail; wheelInfo.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        control.onWheelInfo = { [weak self] s in DispatchQueue.main.async { guard let self, !self.localOn else { return }; self.wheelInfo.stringValue = s } }
+        pxPop.addItems(withTitles: ["1段 40px", "1段 80px", "1段 120px", "1段 160px"]); pxPop.selectItem(at: 0)
         pxPop.target = self; pxPop.action = #selector(pxChanged)
         appPop.target = self; appPop.action = #selector(appChanged)
         refreshApps()
@@ -58,7 +66,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             row([b("回答をコピー", #selector(copyResp)), b("文字 −", #selector(smaller)), b("文字 ＋", #selector(larger))]),
             row([label("対象アプリ"), appPop, b("一覧更新", #selector(refreshApps))]),
             row([b("左半分に配置", #selector(fit)), b("元に戻す", #selector(restore))]),
-            row([smoothBox, pxPop]),
+            row([smoothBox, pxPop, wheelInfo]),
             status])
         st.orientation = .vertical; st.alignment = .leading; st.distribution = .fill; st.spacing = 8
         st.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
@@ -67,7 +75,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for v in [draftSV, respSV] { v.setContentHuggingPriority(.init(1), for: .vertical) }
         draftSV.heightAnchor.constraint(equalTo: respSV.heightAnchor, multiplier: 0.45).isActive = true
         respSV.heightAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
-        win.title = "MiniKVM Desk"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
+        win.title = "MiniKVM Desk 1.1"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
         win.minSize = NSSize(width: 420, height: 720)
         if let v = NSScreen.main?.visibleFrame { win.setContentSize(NSSize(width: 520, height: min(880, v.height - 60))) }
         win.intercept = { [weak self] e in self?.handle(e) ?? false }
@@ -113,9 +121,11 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if rxKeys == 0 { if now - rxStart > 120 { endRx("受信待ちタイムアウト（2分）") } }
         else if now - rxLast > 2 { endRx("中止: キー間隔が2秒を超えました") }
     }
-    func windowDidResignKey(_ n: Notification) { if rx { endRx("中止: 専用ウインドウが前面でなくなりました") } }
+    func windowDidResignKey(_ n: Notification) { dropLocal(); if rx { endRx("中止: 専用ウインドウが前面でなくなりました") } }
 
     func handle(_ e: NSEvent) -> Bool {
+        if e.type == .scrollWheel { return wheel(e) }
+        if e.type == .flagsChanged { dropLocal() }
         guard rx else { return false }
         switch e.type {
         case .keyUp: return true
@@ -204,20 +214,62 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func pxChanged() { if smoothOn, let a = selected { startSmooth(a) } }
     func startSmooth(_ a: NSRunningApplication) {
+        dropLocal()
+        if a.processIdentifier == NSRunningApplication.current.processIdentifier {
+            _ = control.smooth(nil, pixels: 0)
+            if !localOn { wSent = 0; wDrawn = 0 }
+            localOn = true; smoothOn = true; smoothBox.state = .on; showLocal()
+            say("Desk内の下書き・回答欄で縦ホイールを平滑化します（1段 \(px)px）"); return
+        }
+        localOn = false; wheelInfo.stringValue = ""
         let r = control.smooth(a, pixels: px)
         smoothOn = control.isSmoothing; smoothBox.state = smoothOn ? .on : .off; say(r)
     }
     func smoothOff(_ m: String?) {
         smoothBox.state = .off
         let r = control.smooth(nil, pixels: 0)
-        smoothOn = false; say(m ?? r)
+        smoothOn = false; localOn = false; dropLocal(); say(m ?? r)
     }
+
+    func applicationDidResignActive(_ n: Notification) { dropLocal() }
+    // Desk内の縦ホイール平滑化（自ウインドウのイベントのみ）
+    func wheel(_ e: NSEvent) -> Bool {
+        guard localOn else { return false }
+        let dx = e.scrollingDeltaX, dy = e.scrollingDeltaY
+        let phased = !e.phase.isEmpty || !e.momentumPhase.isEmpty
+        if !phased && dx == 0 && dy == 0 { return false }
+        if phased || dx != 0 || !e.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty { dropLocal(); return false }
+        let p = e.locationInWindow
+        guard let sv = [draftSV, respSV].first(where: { $0.contentView.bounds.contains($0.contentView.convert(p, from: nil)) }) else { dropLocal(); return false }
+        pushLocal(sv, pixels: dy > 0 ? -px : px)
+        return true
+    }
+    func pushLocal(_ view: NSScrollView, pixels: Int) {
+        if view !== wheelSV { smoother.reset(); wheelSV = view }
+        smoother.push(pixels); wSent += 1; showLocal()
+        guard wheelTimer == nil, smoother.pending != 0 else { return }
+        let t = Timer(timeInterval: 1.0 / 60, target: self, selector: #selector(wheelTick), userInfo: nil, repeats: true)
+        RunLoop.main.add(t, forMode: .common); wheelTimer = t
+    }
+    @objc func wheelTick() {
+        let d = smoother.tick()
+        guard let sv = wheelSV, d != 0 else { dropLocal(); return }
+        let clip = sv.contentView, b = clip.bounds
+        var o = b.origin; o.y += clip.isFlipped ? CGFloat(d) : -CGFloat(d)
+        o = clip.constrainBoundsRect(NSRect(origin: o, size: b.size)).origin
+        guard o != b.origin else { dropLocal(); return }
+        clip.scroll(to: o); sv.reflectScrolledClipView(clip)
+        wDrawn += 1; showLocal()
+    }
+    func dropLocal() { smoother.reset(); wheelTimer?.invalidate(); wheelTimer = nil; wheelSV = nil }
+    func showLocal() { if localOn || !smoothOn { wheelInfo.stringValue = "内蔵 \(wSent)/\(wDrawn)" } }
 
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { win.makeKeyAndOrderFront(nil); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ n: Notification) {
         if rx { endRx("終了") }
         runner.stop()
+        dropLocal(); localOn = false
         if smoothOn { _ = control.smooth(nil, pixels: 0) }
     }
 }

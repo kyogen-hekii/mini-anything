@@ -14,6 +14,10 @@ final class DesktopControl {
     private static let mods: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
     private weak var ownWin: NSWindow?
     private var ownRect = NSRect.zero
+    private var received = 0
+    private var emitted = 0
+    private var lastInfo = ""
+    var onWheelInfo: ((String) -> Void)?
     var isSmoothing: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
     private let axGuide = "アクセシビリティの許可が必要です。システム設定 > プライバシーとセキュリティ > アクセシビリティで MiniKVM Desk をオンにしてから、もう一度押してください。"
 
@@ -135,7 +139,7 @@ final class DesktopControl {
             CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
             CGEvent.tapEnable(tap: t, enable: true)
         }
-        if app.processIdentifier != targetPID { discard() }
+        if app.processIdentifier != targetPID { discard(); lastInfo = "" }
         targetPID = app.processIdentifier
         step = max(1, min(pixels, 200))
         return "\(name)が前面でポインタが上にあるとき、縦ホイール1目盛りを\(step)pxで滑らかにします。"
@@ -145,31 +149,69 @@ final class DesktopControl {
         let pass = Unmanaged.passUnretained(e)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             discard()
-            DispatchQueue.main.async { [weak self] in self?.stopTap() }
+            if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }
+            if !isSmoothing { DispatchQueue.main.async { [weak self] in self?.stopTap(); self?.onWheelInfo?("停止") } }
             return pass
         }
-        guard type == .scrollWheel, targetPID != 0,
+        guard type == .scrollWheel, targetPID != 0, targetPID != getpid(),
               e.getIntegerValueField(.eventSourceUserData) != Self.mark else { return pass }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { discard(); return pass }
-        let dy = e.getIntegerValueField(.scrollWheelEventDeltaAxis1)
-        guard e.getIntegerValueField(.scrollWheelEventIsContinuous) == 0,
-              e.flags.intersection(Self.mods).isEmpty,
-              ownerPID(at: e.location) == targetPID else { discard(); return pass }
-        guard dy != 0, e.getIntegerValueField(.scrollWheelEventDeltaAxis2) == 0 else { return pass }
-        smoother.push(Int(max(-20, min(20, dy))) * step)
+        switch Self.kind(e) {
+        case .mods: discard(); return pass
+        case .continuous: discard(); report("連続"); return pass
+        case .skip, .step: break
+        }
+        guard ownerPID(at: e.location) == targetPID else { discard(); report("対象外"); return pass }
+        let dy = Self.wheelStep(e)
+        guard dy != 0 else { return pass }
+        received += 1
+        smoother.push(dy * step)
         startTimer()
         return nil
     }
 
     private func ownerPID(at p: CGPoint) -> pid_t? {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
-        for w in list {
-            guard let b = w[kCGWindowBounds as String] as? NSDictionary,
-                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.contains(p) else { continue }
-            if let a = w[kCGWindowAlpha as String] as? Double, a <= 0 { continue }
-            return w[kCGWindowOwnerPID as String] as? pid_t
-        }
+        // CG(主画面左上原点)→Cocoa(主画面左下原点)。窓サーバのヒットテストでクリック透過overlayを除外し、通常層の実窓だけ採用
+        guard let scr = NSScreen.screens.first else { return nil }
+        let num = NSWindow.windowNumber(at: NSPoint(x: p.x, y: scr.frame.maxY - p.y), belowWindowWithWindowNumber: 0)
+        if num > 0,
+           let w = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(clamping: num)) as? [[String: Any]])?.first,
+           w[kCGWindowLayer as String] as? Int == 0,
+           let a = w[kCGWindowAlpha as String] as? Double, a > 0.05,
+           let b = w[kCGWindowBounds as String] as? NSDictionary,
+           let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.contains(p),
+           let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid > 0 { return pid }
         return nil
+    }
+
+    private enum Kind { case step(Int), skip, mods, continuous }
+
+    /// 縦ホイール1信号を符号つき1段へ正規化。対象外は0。
+    static func wheelStep(_ event: CGEvent) -> Int {
+        if case .step(let s) = kind(event) { return s }
+        return 0
+    }
+
+    private static func kind(_ e: CGEvent) -> Kind {
+        guard e.type == .scrollWheel, e.getIntegerValueField(.eventSourceUserData) != mark else { return .skip }
+        guard e.flags.intersection(mods).isEmpty else { return .mods }
+        guard e.getIntegerValueField(.scrollWheelEventScrollPhase) == 0,
+              e.getIntegerValueField(.scrollWheelEventMomentumPhase) == 0 else { return .continuous }
+        guard e.getIntegerValueField(.scrollWheelEventDeltaAxis2) == 0,
+              e.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 0 else { return .skip }
+        let v = e.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+        if e.getIntegerValueField(.scrollWheelEventIsContinuous) != 0 {
+            let f = e.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
+            guard v != 0, f != 0, f == f.rounded(), (f > 0) == (v > 0) else { return .continuous }
+        }
+        return v > 0 ? .step(1) : v < 0 ? .step(-1) : .skip
+    }
+
+    private func report(_ s: String) {
+        guard s != lastInfo, targetPID != 0,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { return }
+        lastInfo = s
+        DispatchQueue.main.async { [weak self] in self?.onWheelInfo?(s) }
     }
 
     private func startTimer() {
@@ -192,12 +234,19 @@ final class DesktopControl {
             ev.flags = []
             ev.setIntegerValueField(.eventSourceUserData, value: Self.mark)
             ev.post(tap: .cgSessionEventTap)
+            emitted += 1
         }
-        if smoother.pending == 0 { timer?.invalidate(); timer = nil }
+        if smoother.pending == 0 {
+            timer?.invalidate(); timer = nil
+            if received > 0 { report("変換 \(received)/\(emitted)") }
+            received = 0; emitted = 0
+        }
     }
 
     private func discard() {
         smoother.reset()
+        received = 0
+        emitted = 0
         timer?.invalidate()
         timer = nil
     }
@@ -205,6 +254,7 @@ final class DesktopControl {
     private func stopTap() {
         discard()
         targetPID = 0
+        lastInfo = ""
         if let t = tap { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
         if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
         tap = nil

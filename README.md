@@ -1,4 +1,6 @@
-# MiniKVM Desk
+﻿# MiniKVM Desk
+
+Macアプリとソースは **1.1** です。Desk内の縦ホイール平滑化を改善しました。
 
 iPadからComet Pro経由でMacを操作するためのアプリです。[導入と操作手順](MiniKVM-KVM/はじめに.md)をご覧ください。
 
