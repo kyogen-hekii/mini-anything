@@ -1,0 +1,12 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h}/../Mac"
+./build.command
+app="MiniKVM Desk.app"
+bin="$app/Contents/MacOS/MiniKVMDesk"
+plutil -lint "$app/Contents/Info.plist"
+codesign --verify --strict --verbose=2 "$app"
+lipo "$bin" -verify_arch arm64 x86_64
+otool -L "$bin"
+if grep -nE 'NWListener|URLSession|URLRequest|WebSocket|SSHClient|\.listen\(|\.bind\(|CGEventTapLocation.*keyDown|/bin/(sh|bash|zsh)|Tailscale|tailscale serve|localhost:|127\.0\.0\.1' *.swift; then echo "FAIL unexpected network or shell call";exit 1;fi
+echo 'PASS universal bundle, ad hoc signature and source checks'

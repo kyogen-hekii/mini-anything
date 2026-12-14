@@ -1,0 +1,13 @@
+#!/usr/bin/python3
+import os,sys,time,json
+a=sys.argv[1:]
+if a[a.index('--tools')+1]!='' or '--safe-mode' not in a or '-p' not in a or '--strict-mcp-config' not in a or '--no-session-persistence' not in a or os.environ.get('ANTHROPIC_API_KEY') or os.listdir('.'):sys.exit(5)
+t=sys.stdin.read()
+if t=='hold':time.sleep(8);sys.exit(4)
+if t=='missing':sys.exit(0)
+if t not in ['漢字\n$HOME; echo x','bad']:sys.exit(3)
+for d in ['受信','成功']:
+ print(json.dumps(dict(type='stream_event',event=dict(type='content_block_delta',delta=dict(type='text_delta',text=d)))),flush=True)
+ time.sleep(.07)
+print(json.dumps(dict(type='result',result='受信成功',is_error=False,subtype='success')),flush=True)
+if t=='bad':sys.exit(7)

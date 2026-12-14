@@ -1,0 +1,229 @@
+import AppKit
+
+final class MKReceiveWindow: NSWindow {
+    var intercept: ((NSEvent) -> Bool)?
+    override func sendEvent(_ e: NSEvent) {
+        if let f = intercept, f(e) { return }
+        super.sendEvent(e)
+    }
+}
+
+final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    static let keys: Set<UInt16> = [12, 0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 15]
+    let win = MKReceiveWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 880), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+    let runner = ClaudeRunner()
+    let control = DesktopControl()
+    var dec = FrameDecoder()
+    var rx = false, rxKeys = 0, rxStart = 0.0, rxLast = 0.0
+    var rxTimer: Timer?
+    var running = false, smoothOn = false, gen = 0
+    var fontSize: CGFloat = 18
+    var apps: [NSRunningApplication] = []
+    let draftSV = NSTextView.scrollableTextView()
+    let respSV = NSTextView.scrollableTextView()
+    var draft: NSTextView { draftSV.documentView as! NSTextView }
+    var resp: NSTextView { respSV.documentView as! NSTextView }
+    let status = NSTextField(wrappingLabelWithString: "準備完了")
+    let appPop = NSPopUpButton()
+    let pxPop = NSPopUpButton()
+    lazy var rxBtn: NSButton = b("受信待ち", #selector(beginRx))
+    lazy var cancelBtn: NSButton = b("受信中止", #selector(cancelRx))
+    lazy var sendBtn: NSButton = b("Claudeへ送信", #selector(send))
+    lazy var stopBtn: NSButton = b("停止", #selector(stopClaude))
+    lazy var smoothBox: NSButton = NSButton(checkboxWithTitle: "縦ホイール平滑化", target: self, action: #selector(smoothChanged))
+
+    func b(_ t: String, _ s: Selector) -> NSButton { let x = NSButton(title: t, target: self, action: s); x.controlSize = .large; return x }
+    func label(_ s: String) -> NSTextField { let l = NSTextField(labelWithString: s); l.font = .boldSystemFont(ofSize: 14); return l }
+    func row(_ v: [NSView]) -> NSStackView { let r = NSStackView(views: v); r.orientation = .horizontal; r.spacing = 8; r.setHuggingPriority(.defaultHigh, for: .vertical); return r }
+    func say(_ m: String) { status.stringValue = m }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        buildMenu()
+        for tv in [draft, resp] {
+            tv.isRichText = false; tv.allowsUndo = true
+            tv.isAutomaticQuoteSubstitutionEnabled = false; tv.isAutomaticDashSubstitutionEnabled = false; tv.isAutomaticTextReplacementEnabled = false
+        }
+        resp.isEditable = false
+        applyFont()
+        status.font = .systemFont(ofSize: 14)
+        pxPop.addItems(withTitles: ["1段 40px", "1段 80px", "1段 120px", "1段 160px"]); pxPop.selectItem(at: 1)
+        pxPop.target = self; pxPop.action = #selector(pxChanged)
+        appPop.target = self; appPop.action = #selector(appChanged)
+        refreshApps()
+        let st = NSStackView(views: [
+            row([rxBtn, cancelBtn]),
+            label("下書き（Claudeへの指示・受信結果）"), draftSV,
+            row([b("下書きをコピー", #selector(copyDraft)), sendBtn, stopBtn]),
+            label("回答"), respSV,
+            row([b("回答をコピー", #selector(copyResp)), b("文字 −", #selector(smaller)), b("文字 ＋", #selector(larger))]),
+            row([label("対象アプリ"), appPop, b("一覧更新", #selector(refreshApps))]),
+            row([b("左半分に配置", #selector(fit)), b("元に戻す", #selector(restore))]),
+            row([smoothBox, pxPop]),
+            status])
+        st.orientation = .vertical; st.alignment = .leading; st.distribution = .fill; st.spacing = 8
+        st.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        win.contentView = st
+        for v in [draftSV, respSV, status] as [NSView] { v.widthAnchor.constraint(equalTo: st.widthAnchor, constant: -24).isActive = true }
+        for v in [draftSV, respSV] { v.setContentHuggingPriority(.init(1), for: .vertical) }
+        draftSV.heightAnchor.constraint(equalTo: respSV.heightAnchor, multiplier: 0.45).isActive = true
+        respSV.heightAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        win.title = "MiniKVM Desk"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
+        win.minSize = NSSize(width: 420, height: 720)
+        if let v = NSScreen.main?.visibleFrame { win.setContentSize(NSSize(width: 520, height: min(880, v.height - 60))) }
+        win.intercept = { [weak self] e in self?.handle(e) ?? false }
+        updateButtons()
+        if NSScreen.screens.count == 1 { placeLeft() } else { win.center() }; win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func buildMenu() {
+        let m = NSMenu(), c: NSEvent.ModifierFlags = .command
+        func add(_ title: String, _ items: [(String, Selector, String, NSEvent.ModifierFlags)]) -> NSMenu {
+            let sub = NSMenu(title: title)
+            for (t, s, k, f) in items { sub.addItem(withTitle: t, action: s, keyEquivalent: k).keyEquivalentModifierMask = f }
+            let it = NSMenuItem(); it.submenu = sub; m.addItem(it); return sub
+        }
+        _ = add("MiniKVM Desk", [("MiniKVM Deskを隠す", #selector(NSApplication.hide(_:)), "h", c), ("MiniKVM Deskを終了", #selector(NSApplication.terminate(_:)), "q", c)])
+        _ = add("編集", [("取り消す", Selector(("undo:")), "z", c), ("やり直す", Selector(("redo:")), "z", [.command, .shift]),
+                       ("カット", #selector(NSText.cut(_:)), "x", c), ("コピー", #selector(NSText.copy(_:)), "c", c),
+                       ("ペースト", #selector(NSText.paste(_:)), "v", c), ("すべてを選択", #selector(NSText.selectAll(_:)), "a", c)])
+        NSApp.windowsMenu = add("ウインドウ", [("しまう", #selector(NSWindow.performMiniaturize(_:)), "m", c), ("閉じる", #selector(NSWindow.performClose(_:)), "w", c)])
+        NSApp.mainMenu = m
+    }
+
+    func updateButtons() { rxBtn.isEnabled = !rx && !running; cancelBtn.isEnabled = rx; sendBtn.isEnabled = !running && !rx; stopBtn.isEnabled = running }
+
+    // 受信
+    @objc func beginRx() {
+        guard !rx else { return }
+        if running { say("Claudeの処理中は受信待ちできません"); return }
+        guard NSApp.isActive, win.isKeyWindow else { say("専用ウインドウを前面にしてから押してください"); return }
+        dec.reset(); rxKeys = 0; rxStart = ProcessInfo.processInfo.systemUptime; rxLast = rxStart
+        rx = true
+        win.makeFirstResponder(nil); draft.isEditable = false
+        rxTimer = Timer.scheduledTimer(timeInterval: 0.25, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        updateButtons()
+        say("受信待ち。iPadの「Macへ」で送信してください。受信中は他のウインドウに触れないでください")
+    }
+    @objc func cancelRx() { if rx { endRx("受信を中止しました") } }
+    func endRx(_ m: String) { rx = false; draft.isEditable = true; rxTimer?.invalidate(); rxTimer = nil; dec.reset(); updateButtons(); say(m) }
+    @objc func tick() {
+        guard rx else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if rxKeys == 0 { if now - rxStart > 120 { endRx("受信待ちタイムアウト（2分）") } }
+        else if now - rxLast > 2 { endRx("中止: キー間隔が2秒を超えました") }
+    }
+    func windowDidResignKey(_ n: Notification) { if rx { endRx("中止: 専用ウインドウが前面でなくなりました") } }
+
+    func handle(_ e: NSEvent) -> Bool {
+        guard rx else { return false }
+        switch e.type {
+        case .keyUp: return true
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            if e.type == .leftMouseDown, cancelBtn.bounds.contains(cancelBtn.convert(e.locationInWindow, from: nil)) { return false }
+            say("受信中は「受信中止」以外は操作できません"); return true
+        case .flagsChanged: endRx("中止: 修飾キーを検出"); return true
+        case .keyDown:
+            if e.isARepeat { endRx("中止: キーリピートを検出"); return true }
+            if !e.modifierFlags.intersection([.command, .control, .option, .shift, .function]).isEmpty { endRx("中止: 修飾キーを検出"); return true }
+            guard Self.keys.contains(e.keyCode) else { endRx("中止: 想定外のキー"); return true }
+            rxKeys += 1; rxLast = e.timestamp
+            switch dec.feed(e.keyCode, now: e.timestamp) {
+            case .waiting: say("受信中… \(dec.count)")
+            case .received(let s):
+                draft.isEditable = true
+                let r = NSRange(location: 0, length: (draft.string as NSString).length)
+                if draft.shouldChangeText(in: r, replacementString: s) { draft.replaceCharacters(in: r, with: s); draft.didChangeText() }
+                endRx("受信成功（\(s.count)文字）。確認してコピーかClaudeへの送信を選んでください")
+                win.makeFirstResponder(draft)
+            case .rejected(let why): endRx("破棄: \(why)")
+            }
+            return true
+        default: return false
+        }
+    }
+
+    // Claude
+    @objc func send() {
+        if rx { say("受信中はClaudeへ送信できません"); return }
+        let t = draft.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { say("下書きが空です"); return }
+        if running { return }
+        gen += 1; let g = gen
+        running = true; resp.string = ""; updateButtons(); say("Claudeに相談中…")
+        runner.start(t, update: { [weak self] s in
+            guard let self, self.gen == g else { return }
+            let clip = self.respSV.contentView
+            let o = clip.bounds.origin, atEnd = clip.bounds.maxY >= self.resp.frame.maxY - 40
+            self.resp.string = s
+            if atEnd { self.resp.scrollToEndOfDocument(nil) } else { clip.scroll(to: o); self.respSV.reflectScrolledClipView(clip) }
+        }, done: { [weak self] err in
+            guard let self, self.gen == g else { return }
+            self.running = false; self.updateButtons(); self.say(err ?? "回答が完了しました")
+        })
+    }
+    @objc func stopClaude() { runner.stop(); gen += 1; running = false; updateButtons(); say("停止しました") }
+
+    // コピー・文字サイズ
+    func copy(_ s: String) {
+        guard !s.isEmpty else { say("コピーする内容がありません"); return }
+        let p = NSPasteboard.general; p.clearContents(); p.setString(s, forType: .string); say("コピーしました（\(s.count)文字）")
+    }
+    @objc func copyDraft() { copy(draft.string) }
+    @objc func copyResp() { copy(resp.string) }
+    func applyFont() { for tv in [draft, resp] { tv.font = .systemFont(ofSize: fontSize) } }
+    @objc func larger() { fontSize = min(48, fontSize + 2); applyFont() }
+    @objc func smaller() { fontSize = max(12, fontSize - 2); applyFont() }
+
+    // アプリ・配置・スクロール
+    var selected: NSRunningApplication? {
+        let i = appPop.indexOfSelectedItem
+        return apps.indices.contains(i) && !apps[i].isTerminated ? apps[i] : nil
+    }
+    @objc func refreshApps() {
+        let keep: pid_t? = apps.isEmpty ? NSRunningApplication.current.processIdentifier : selected?.processIdentifier
+        apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
+        appPop.removeAllItems()
+        appPop.addItems(withTitles: apps.map { "\($0.localizedName ?? $0.bundleIdentifier ?? "不明") (\($0.processIdentifier))" })
+        let i = keep.flatMap { k in apps.firstIndex { $0.processIdentifier == k } }
+        if let i { appPop.selectItem(at: i) } else if smoothOn { smoothOff("対象アプリが見つからないため平滑化を解除しました") }
+    }
+    @objc func appChanged() { if smoothOn { smoothOff("対象アプリを変更したため平滑化を解除しました。必要なら再度オンにしてください") } }
+    func placeLeft() {
+        guard let v = (win.screen ?? NSScreen.main)?.visibleFrame else { return }
+        win.setFrame(NSRect(x: v.minX, y: v.minY, width: v.width / 2, height: v.height), display: true)
+    }
+    @objc func fit() { guard let a = selected else { say("対象アプリを選んでください"); return }; say(control.fit(a)) }
+    @objc func restore() { say(control.restore()) }
+    var px: Int { [40, 80, 120, 160][max(0, min(3, pxPop.indexOfSelectedItem))] }
+    @objc func smoothChanged() {
+        if smoothBox.state == .on {
+            guard let a = selected else { smoothBox.state = .off; say("対象アプリを選んでください"); return }
+            startSmooth(a)
+        } else { smoothOff(nil) }
+    }
+    @objc func pxChanged() { if smoothOn, let a = selected { startSmooth(a) } }
+    func startSmooth(_ a: NSRunningApplication) {
+        let r = control.smooth(a, pixels: px)
+        smoothOn = control.isSmoothing; smoothBox.state = smoothOn ? .on : .off; say(r)
+    }
+    func smoothOff(_ m: String?) {
+        smoothBox.state = .off
+        let r = control.smooth(nil, pixels: 0)
+        smoothOn = false; say(m ?? r)
+    }
+
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { win.makeKeyAndOrderFront(nil); return true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+    func applicationWillTerminate(_ n: Notification) {
+        if rx { endRx("終了") }
+        runner.stop()
+        if smoothOn { _ = control.smooth(nil, pixels: 0) }
+    }
+}
+
+_ = NSApplication.shared
+let miniKVMDesk = MKDeskDelegate()
+NSApplication.shared.delegate = miniKVMDesk
+NSApplication.shared.setActivationPolicy(.regular)
+NSApplication.shared.run()

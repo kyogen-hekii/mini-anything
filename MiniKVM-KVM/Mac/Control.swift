@@ -1,0 +1,213 @@
+import AppKit
+import CoreGraphics
+
+final class DesktopControl {
+    private struct Saved { let win: AXUIElement; let pid: pid_t; let rect: CGRect }
+    private var saved: Saved?
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var timer: Timer?
+    private var targetPID: pid_t = 0
+    private var step = 40
+    private var smoother = Smoother()
+    private static let mark: Int64 = 0x4D4B5644
+    private static let mods: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
+    private weak var ownWin: NSWindow?
+    private var ownRect = NSRect.zero
+    var isSmoothing: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
+    private let axGuide = "アクセシビリティの許可が必要です。システム設定 > プライバシーとセキュリティ > アクセシビリティで MiniKVM Desk をオンにしてから、もう一度押してください。"
+
+    init() {}
+    deinit { stopTap() }
+
+    // MARK: 左寄せ
+
+    func fit(_ app: NSRunningApplication) -> String {
+        let name = app.localizedName ?? "アプリ"
+        guard !app.isTerminated else { return "\(name)は終了しています。一覧を更新してください。" }
+        let screens = NSScreen.screens
+        guard screens.count == 1, let screen = screens.first else { return "画面が1枚のときだけ左半分に配置できます。" }
+        if app.processIdentifier == getpid() { return fitOwn(screen, name) }
+        guard AXIsProcessTrusted() else { return axGuide }
+        let appEl = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, 1.0)
+        guard let win = frontWindow(appEl) else { return "\(name)の標準ウインドウが見つかりません。" }
+        AXUIElementSetMessagingTimeout(win, 1.0)
+        if attr(win, "AXFullScreen") as? Bool == true { return "フルスクリーンのウインドウは配置できません。" }
+        guard let old = geometry(win) else { return "\(name)のウインドウ位置を取得できません。" }
+        let f = screen.frame, v = screen.visibleFrame
+        let target = CGRect(x: v.minX, y: f.maxY - v.maxY, width: floor(f.midX - v.minX), height: v.height)
+        _ = place(win, target)
+        guard let now = geometry(win), target.insetBy(dx: -2, dy: -2).contains(now) else {
+            _ = place(win, old)
+            return "\(name)のウインドウを左半分に収められなかったため、元に戻しました。"
+        }
+        if let s = saved, s.pid == app.processIdentifier, CFEqual(s.win, win) {} else {
+            saved = Saved(win: win, pid: app.processIdentifier, rect: old)
+        }
+        ownWin = nil
+        _ = AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        _ = app.activate(options: [])
+        return "\(name)のウインドウを左半分に配置しました。「元に戻す」で戻せます。"
+    }
+
+    func restore() -> String {
+        if let w = ownWin {
+            ownWin = nil
+            guard w.isVisible || w.isMiniaturized else { return "元に戻せませんでした。ウインドウが閉じられた可能性があります。" }
+            w.setFrame(ownRect, display: true)
+            return "元の位置と大きさに戻しました。"
+        }
+        guard let s = saved else { return "戻す配置はありません。" }
+        guard AXIsProcessTrusted() else { return axGuide }
+        saved = nil
+        guard NSRunningApplication(processIdentifier: s.pid) != nil else { return "元のアプリは終了しています。" }
+        AXUIElementSetMessagingTimeout(s.win, 1.0)
+        return place(s.win, s.rect) ? "元の位置と大きさに戻しました。" : "元に戻せませんでした。ウインドウが閉じられた可能性があります。"
+    }
+
+    private func fitOwn(_ screen: NSScreen, _ name: String) -> String {
+        guard let w = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return "\(name)のウインドウが見つかりません。" }
+        if w.styleMask.contains(.fullScreen) { return "フルスクリーンのウインドウは配置できません。" }
+        let f = screen.frame, v = screen.visibleFrame, old = w.frame
+        let target = NSRect(x: v.minX, y: v.minY, width: floor(f.midX - v.minX), height: v.height)
+        w.setFrame(target, display: true)
+        guard target.insetBy(dx: -2, dy: -2).contains(w.frame) else {
+            w.setFrame(old, display: true)
+            return "\(name)のウインドウを左半分に収められなかったため、元に戻しました。"
+        }
+        if ownWin !== w { ownWin = w; ownRect = old }
+        saved = nil
+        return "\(name)のウインドウを左半分に配置しました。「元に戻す」で戻せます。"
+    }
+
+    private func attr(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
+        var ref: CFTypeRef?
+        return AXUIElementCopyAttributeValue(el, name as CFString, &ref) == .success ? ref : nil
+    }
+
+    private func frontWindow(_ appEl: AXUIElement) -> AXUIElement? {
+        guard let wins = attr(appEl, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        return wins.first {
+            attr($0, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole
+                && attr($0, kAXMinimizedAttribute) as? Bool != true
+        }
+    }
+
+    private func geometry(_ w: AXUIElement) -> CGRect? {
+        guard let pr = attr(w, kAXPositionAttribute), let sr = attr(w, kAXSizeAttribute),
+              CFGetTypeID(pr) == AXValueGetTypeID(), CFGetTypeID(sr) == AXValueGetTypeID() else { return nil }
+        var p = CGPoint.zero, s = CGSize.zero
+        guard AXValueGetValue(pr as! AXValue, .cgPoint, &p), AXValueGetValue(sr as! AXValue, .cgSize, &s) else { return nil }
+        return CGRect(origin: p, size: s)
+    }
+
+    private func place(_ w: AXUIElement, _ r: CGRect) -> Bool {
+        var p = r.origin, s = r.size
+        guard let pv = AXValueCreate(.cgPoint, &p), let sv = AXValueCreate(.cgSize, &s) else { return false }
+        _ = AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, sv)
+        let moved = AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, pv) == .success
+        let sized = AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, sv) == .success
+        return moved && sized
+    }
+
+    // MARK: スクロール平滑化
+
+    func smooth(_ app: NSRunningApplication?, pixels: Int) -> String {
+        guard let app else { stopTap(); return "スクロールの平滑化を解除しました。" }
+        let name = app.localizedName ?? "アプリ"
+        guard !app.isTerminated else { return "\(name)は終了しています。一覧を更新してください。" }
+        guard AXIsProcessTrusted() else { return axGuide }
+        if tap == nil {
+            let mask = CGEventMask(1) << CGEventMask(CGEventType.scrollWheel.rawValue)
+            guard let t = CGEvent.tapCreate(
+                tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                eventsOfInterest: mask,
+                callback: { _, type, event, info in
+                    guard let info else { return Unmanaged.passUnretained(event) }
+                    return Unmanaged<DesktopControl>.fromOpaque(info).takeUnretainedValue().handle(type, event)
+                },
+                userInfo: Unmanaged.passUnretained(self).toOpaque())
+            else { return "スクロールの調整を開始できません。アクセシビリティで MiniKVM Desk を許可してください。" }
+            tap = t
+            let src = CFMachPortCreateRunLoopSource(nil, t, 0)
+            source = src
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+            CGEvent.tapEnable(tap: t, enable: true)
+        }
+        if app.processIdentifier != targetPID { discard() }
+        targetPID = app.processIdentifier
+        step = max(1, min(pixels, 200))
+        return "\(name)が前面でポインタが上にあるとき、縦ホイール1目盛りを\(step)pxで滑らかにします。"
+    }
+
+    private func handle(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>? {
+        let pass = Unmanaged.passUnretained(e)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            discard()
+            DispatchQueue.main.async { [weak self] in self?.stopTap() }
+            return pass
+        }
+        guard type == .scrollWheel, targetPID != 0,
+              e.getIntegerValueField(.eventSourceUserData) != Self.mark else { return pass }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { discard(); return pass }
+        let dy = e.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+        guard e.getIntegerValueField(.scrollWheelEventIsContinuous) == 0,
+              e.flags.intersection(Self.mods).isEmpty,
+              ownerPID(at: e.location) == targetPID else { discard(); return pass }
+        guard dy != 0, e.getIntegerValueField(.scrollWheelEventDeltaAxis2) == 0 else { return pass }
+        smoother.push(Int(max(-20, min(20, dy))) * step)
+        startTimer()
+        return nil
+    }
+
+    private func ownerPID(at p: CGPoint) -> pid_t? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for w in list {
+            guard let b = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.contains(p) else { continue }
+            if let a = w[kCGWindowAlpha as String] as? Double, a <= 0 { continue }
+            return w[kCGWindowOwnerPID as String] as? pid_t
+        }
+        return nil
+    }
+
+    private func startTimer() {
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func tick() {
+        guard targetPID != 0,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID,
+              CGEventSource.flagsState(.combinedSessionState).intersection(Self.mods).isEmpty,
+              let loc = CGEvent(source: nil)?.location,
+              ownerPID(at: loc) == targetPID else { discard(); return }
+        let d = smoother.tick()
+        if d != 0, let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                    wheel1: Int32(clamping: d), wheel2: 0, wheel3: 0) {
+            ev.location = loc
+            ev.flags = []
+            ev.setIntegerValueField(.eventSourceUserData, value: Self.mark)
+            ev.post(tap: .cgSessionEventTap)
+        }
+        if smoother.pending == 0 { timer?.invalidate(); timer = nil }
+    }
+
+    private func discard() {
+        smoother.reset()
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func stopTap() {
+        discard()
+        targetPID = 0
+        if let t = tap { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
+        if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
+        tap = nil
+        source = nil
+    }
+}

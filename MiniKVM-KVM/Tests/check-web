@@ -1,0 +1,19 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h}"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+node ../iPad/test-pointer.cjs
+node ../iPad/test-scroll.cjs
+clang -fobjc-arc -framework Cocoa -framework WebKit WebKit.m -o "$tmp/browser"
+cp Protocol.swift "$tmp/main.swift"
+swiftc -swift-version 5 ../Mac/Core.swift "$tmp/main.swift" -o "$tmp/decode"
+for f in ../iPad/mini.js ../iPad/mini.min.js; do
+ node --check "$f"
+ awk -v src="$f" '/^MINI_SOURCE$/{while ((getline line < src)>0) print line; close(src);next} {print}' harness.html >"$tmp/fixture35.html"
+ (cd "$tmp"; ./browser >browser.log) || { cat "$tmp/browser.log"; exit 1; }
+ cat "$tmp/browser.log"
+ grep '^DONE' "$tmp/browser.log"
+ awk '/^FRAME /{print "ok\t"$2"\te6bca2e5ad970af09f9a80"}' "$tmp/browser.log" | "$tmp/decode"
+ echo "PASS WebKit -> Swift $f"
+done

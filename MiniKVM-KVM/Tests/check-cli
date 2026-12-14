@@ -1,0 +1,10 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h}"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+cp Claude.swift "$tmp/main.swift"
+sed "s@home + \"/.local/bin/claude\"@\"$PWD/mock-claude\"@" ../Mac/Runner.swift >"$tmp/Runner.swift"
+grep -q mock-claude "$tmp/Runner.swift"
+swiftc -swift-version 5 "$tmp/Runner.swift" "$tmp/main.swift" -o "$tmp/run"
+ANTHROPIC_API_KEY=QA_UNUSABLE "$tmp/run"
