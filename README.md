@@ -1,4 +1,10 @@
-﻿# MiniKVM Desk
+﻿# mini-anything
+
+## [Akapen Pad 1.0](Akapen-Pad/はじめに.md)
+
+iPad miniからKVM経由でMacの承認画面を読み、項目ごとに判断できます。[Macアプリとデモ](Akapen-Pad/)と[Claude Code用スキル](Akapen-Pad/akapen-pad/)を収録しています。
+
+## MiniKVM Desk
 
 Macアプリとソースは **1.1** です。Desk内の縦ホイール平滑化を改善しました。
 

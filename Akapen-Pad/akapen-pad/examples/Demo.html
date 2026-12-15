@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="generator" content="Akapen Pad 1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-la4dgyncG5P6IH0uoMT6mwga5qlbLvfmT1DdXoUx2BE=' 'sha256-pGAaFV3NZiK4Nw4IZD39buKdl8lMQQolpCfhLB1yRzE=' 'sha256-++pwovxVphPqxkOByQlZlIEJB44fd0ACLbDeeJcL29w=' 'sha256-kD5oRckvMRs+VCsX95BMHv/8OZmKJMnzlLB4RL0uMxY='; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src blob:; connect-src 'none'; worker-src 'none'; manifest-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ギャラリーツアーの予約 · Akapen Pad</title>
+<style>
+/* Akapen Pad — style.css */
+:root{
+--paper:#faf7f0;--paper-2:#f2ede2;--white:#fffdf9;
+--ink:#1f1d1a;--ink-2:#48443d;--ink-3:#7a736a;
+--line:#e0d9cc;--line-2:#958d80;
+--shu:#b83220;--shu-dark:#952514;--shu-ink:#9c2817;--shu-tint:#fbe8e1;--shu-ring:rgba(184,50,32,.24);
+--scale:1;
+--base:clamp(15px,calc(2.2vw + 4px),23px);
+--ui:max(14px,calc(var(--base)*.82*clamp(.9,var(--scale),1.12)));
+--gutter:clamp(14px,4vw,36px);
+--measure:38rem;
+--edge:max(var(--gutter),calc((100% - var(--measure))/2));
+--sans:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Noto Sans CJK JP","Yu Gothic UI","Yu Gothic",Meiryo,system-ui,sans-serif;
+--serif:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP","Noto Serif CJK JP",serif;
+--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html{font-size:calc(var(--base)*var(--scale));-webkit-text-size-adjust:100%;text-size-adjust:100%;color-scheme:light}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--paper);color:var(--ink)}
+body{font-family:var(--sans);font-size:1rem;line-height:1.75;letter-spacing:.01em;line-break:strict;overflow-wrap:anywhere;-webkit-tap-highlight-color:transparent}
+::selection{background:var(--shu-tint);color:var(--ink)}
+
+/* 骨格 */
+#app{height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+.top{flex:none;display:flex;align-items:center;gap:.5rem;min-height:56px;padding:.4rem var(--edge);background:var(--paper);border-bottom:1px solid var(--line);font-size:var(--ui);line-height:1.3}
+.brand{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:.45em;overflow:hidden;white-space:nowrap;font-family:var(--serif);font-weight:600;font-size:1.08em;letter-spacing:.05em}
+.brand svg,.brand img{flex:none;width:auto;height:1.35em;color:var(--shu)}
+.counter{flex:none;padding:0 .25em;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink-2)}
+.top button{min-height:44px;min-width:44px;padding:0 .75em}
+#smaller,#larger{min-width:46px;padding:0 .5em;font-weight:700}
+.track{flex:none;height:4px;background:var(--line);overflow:hidden}
+.track>i{display:block;height:100%;width:var(--p,0%);background:var(--shu);transition:width .25s ease}
+#scroll{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;background:var(--paper)}
+#scroll:focus,#scroll:focus-visible{outline:none}
+.sheet{max-width:calc(var(--measure) + 2*var(--gutter));margin:0 auto;padding:clamp(16px,3.2vh,32px) var(--gutter) 3rem}
+.sheet>:first-child{margin-top:0}
+.bar{flex:none;display:flex;align-items:center;gap:.5rem;padding:.6rem var(--edge);padding-bottom:max(.6rem,env(safe-area-inset-bottom));background:var(--paper);border-top:1px solid var(--line)}
+.bar button{flex:0 1 auto;min-width:0;min-height:52px;padding:.5em 1em;overflow:hidden}
+.bar .primary{flex:1 1 7em;font-size:calc(var(--ui)*1.08)}
+
+/* 文字組 */
+.eyebrow{margin:0 0 .4rem;font-size:.8rem;font-weight:700;letter-spacing:.06em;line-height:1.5;color:var(--ink-2)}
+h1{margin:0 0 1rem;font-family:var(--serif);font-weight:600;font-size:min(1.42rem,calc(var(--base)*1.75));line-height:1.42;letter-spacing:.02em;font-feature-settings:"palt"}
+.sheet h2,.sheet h3,.sheet h4{margin:1.6em 0 .5em;font-size:.84rem;font-weight:700;letter-spacing:.06em;line-height:1.5;color:var(--ink-2)}
+.sheet p{margin:.55em 0}
+.sheet ul,.sheet ol{margin:.55em 0;padding-left:1.35em}
+.sheet li{margin:.25em 0}
+.sheet li::marker{color:var(--ink-3)}
+:is(.point,.premise,.why,details,.figbody,.error,dialog,li,blockquote)>:first-child{margin-top:0}
+:is(.point,.premise,.why,details,.figbody,.error,dialog,li,blockquote)>:last-child{margin-bottom:0}
+a{color:var(--shu-ink);text-underline-offset:.18em}
+strong,b{font-weight:700}
+mark{padding:0 .1em;background:var(--shu-tint);color:inherit;box-shadow:inset 0 -.14em var(--shu)}
+del{color:var(--ink-2);text-decoration-color:var(--shu);text-decoration-thickness:2px}
+ins{text-decoration:underline;text-decoration-color:var(--shu);text-decoration-thickness:2px;text-underline-offset:.2em}
+code,kbd,samp{padding:.05em .3em;font-family:var(--mono);font-size:.9em;background:var(--paper-2);border-radius:4px}
+pre{margin:.8em 0;padding:.75em .9em;font-family:var(--mono);font-size:.86rem;line-height:1.6;white-space:pre-wrap;overflow-x:auto;background:var(--paper-2);border-radius:6px}
+pre code{padding:0;background:none;font-size:inherit}
+blockquote{margin:.8em 0;padding:.1em 0 .1em .9em;border-left:3px solid var(--line-2);color:var(--ink-2)}
+hr{margin:1.6em 0;border:0;border-top:1px solid var(--line)}
+img{max-width:100%;height:auto}
+
+/* story */
+.point{margin:0 0 1.4rem;padding:.2em 0 .2em .9em;border-left:4px solid var(--shu);font-size:1.1rem;font-weight:600;line-height:1.7}
+.premise,.why{margin:1.1rem 0}
+.why{color:var(--ink-2)}
+dl{margin:.6em 0}
+dt{margin-top:.7em;font-weight:700}
+dt:first-child{margin-top:0}
+dd{margin:.15em 0 0;color:var(--ink-2)}
+table{width:100%;margin:.8em 0;border-collapse:collapse;font-size:.92rem;line-height:1.55}
+th,td{padding:.5em .65em;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere;word-break:normal}
+th{background:var(--paper-2);font-weight:700}
+caption{caption-side:top;padding:0 0 .4em;text-align:left;font-size:.85rem;color:var(--ink-2)}
+table.compare{border-top:1.5px solid var(--ink-2)}
+tr.diff>*{background:var(--shu-tint)}
+tr.diff>:first-child{box-shadow:inset 3px 0 var(--shu)}
+.figure{margin:1.3rem 0;background:var(--white);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.figbody{max-width:100%;padding:.75rem;overflow:auto}
+.figbody>table{margin:0}
+.figure figcaption{padding:.55rem .9rem;font-size:.85rem;line-height:1.55;color:var(--ink-2);background:var(--paper-2)}
+.expand{min-height:40px;margin:.45rem;padding:.3em .85em;font-size:calc(var(--ui)*.92)}
+details{margin:.9rem 0;padding:0 1rem;background:var(--white);border:1px solid var(--line);border-radius:8px}
+details[open]{padding-bottom:.7rem}
+summary{position:relative;display:block;min-height:48px;padding:.7em 0 .7em 1.35em;font-weight:700;line-height:1.6;list-style:none;cursor:pointer}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";position:absolute;left:.15em;top:1.18em;border-left:.5em solid var(--ink-2);border-top:.32em solid transparent;border-bottom:.32em solid transparent;transition:transform .15s}
+details[open]>summary{margin-bottom:.4rem;border-bottom:1px solid var(--line)}
+details[open]>summary::before{transform:rotate(90deg)}
+summary:hover{color:var(--shu-ink)}
+
+/* ボタン */
+button{display:inline-flex;align-items:center;justify-content:center;gap:.4em;min-height:48px;margin:0;padding:.5em 1.05em;font:inherit;font-size:var(--ui);font-weight:600;line-height:1.25;color:var(--ink);background:var(--white);border:1.5px solid var(--line-2);border-radius:8px;white-space:nowrap;cursor:pointer;touch-action:manipulation;-webkit-user-select:none;user-select:none;transition:background-color .12s,border-color .12s,box-shadow .12s}
+button svg{flex:none;width:1.15em;height:1.15em}
+:where(button:not(:disabled):hover){background:#fff;border-color:var(--ink-3)}
+:where(button:not(:disabled):active){transform:translateY(1px)}
+button:disabled{opacity:.42;cursor:default}
+.primary{color:#fff;background:var(--shu);border-color:var(--shu);font-weight:700}
+.primary:not(:disabled):hover{background:var(--shu-dark);border-color:var(--shu-dark)}
+:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
+
+/* 選択肢 */
+.choices{display:grid;gap:.6rem;margin:1.6rem 0 1.2rem}
+.option{display:flex;align-items:flex-start;justify-content:flex-start;gap:.8em;width:100%;min-height:3.3em;padding:.85em 1em;font-size:1rem;font-weight:400;line-height:1.6;text-align:left;white-space:normal}
+.option:not(:disabled):hover{background:#fff;border-color:var(--ink-3)}
+.option[aria-pressed="true"],.option[aria-pressed="true"]:hover{background:var(--shu-tint);border-color:var(--shu);box-shadow:inset 0 0 0 1.5px var(--shu)}
+.check{flex:none;display:inline-flex;align-items:center;justify-content:center;width:1.4em;height:1.4em;margin-top:.1em;font-size:.95em;font-weight:700;line-height:1;color:transparent;background:#fff;border:2px solid var(--line-2);border-radius:50%}
+.option[aria-pressed="true"] .check{color:#fff;background:var(--shu);border-color:var(--shu)}
+.option[aria-pressed="true"] .check:empty::after{content:"";width:.34em;height:.62em;margin-top:-.12em;border:solid #fff;border-width:0 .15em .15em 0;transform:rotate(45deg)}
+.copy{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:.2em}
+.copy strong{font-size:1.04em;line-height:1.5}
+.copy p{margin:0}
+.small{font-size:.86em;line-height:1.6;color:var(--ink-2)}
+.badge{flex:none;display:inline-block;padding:.15em .6em;font-size:max(12px,calc(var(--ui)*.78));font-weight:700;line-height:1.4;letter-spacing:.04em;white-space:nowrap;color:var(--shu-ink);background:var(--white);border:1px solid var(--shu);border-radius:999px}
+.option .badge{margin-top:.15em}
+
+/* 一覧 */
+.review{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-start;gap:.25em .8em;width:100%;min-height:3.3em;margin:0 0 .5rem;padding:.7em 1em;font-size:.95rem;font-weight:400;line-height:1.55;text-align:left;white-space:normal;border-color:var(--line)}
+.review>:is(strong,.copy){flex:1 1 12em;min-width:0}
+
+/* フォーム */
+label{display:block;margin:1.1rem 0 .35rem;font-size:.9rem;font-weight:700;color:var(--ink-2)}
+textarea,select,input:not([type=checkbox]):not([type=radio]){display:block;width:100%;max-width:100%;min-width:0;margin:.35rem 0 1rem;padding:.65em .8em;font:inherit;font-size:1rem;line-height:1.6;color:var(--ink);background:#fff;border:1.5px solid var(--line-2);border-radius:8px;overflow-wrap:anywhere}
+textarea{min-height:5.5em;resize:vertical}
+#other{min-height:4em}
+#output{min-height:14em;font-size:.9rem;white-space:pre-wrap}
+textarea:focus,select:focus,input:focus{outline:none;border-color:var(--shu);box-shadow:0 0 0 3px var(--shu-ring)}
+::placeholder{color:var(--ink-3)}
+input[type=checkbox],input[type=radio]{width:1.25em;height:1.25em;margin:0 .45em 0 0;vertical-align:-.2em;accent-color:var(--shu)}
+.error{margin:.7rem 0;padding:.55em .8em;font-size:.92rem;font-weight:700;line-height:1.6;color:var(--shu-ink);background:var(--shu-tint);border-left:4px solid var(--shu);border-radius:4px}
+.error:empty{display:none}
+
+/* ダイアログ */
+dialog{max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);padding:1.25rem 1.35rem;color:var(--ink);background:var(--paper);border:1px solid var(--line-2);border-radius:12px;box-shadow:0 12px 40px rgba(31,29,26,.28);overflow:auto;overflow-wrap:anywhere}
+dialog::backdrop{background:rgba(31,29,26,.45)}
+#confirm{width:min(34rem,calc(100vw - 24px))}
+dialog h2,dialog h3{margin:0 0 .6rem;font-family:var(--serif);font-size:1.15rem;line-height:1.45}
+dialog p{margin:.5em 0}
+dialog :is(menu,.actions,footer){display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.5rem;margin:1.1rem 0 0;padding:0}
+#zoom{width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;background:var(--white);border:0;border-radius:0;overflow:hidden}
+#zoom[open]{display:flex;flex-direction:column}
+#zoom::backdrop{background:rgba(31,29,26,.6)}
+.zoomtools{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;padding:.5rem var(--gutter);font-size:var(--ui);background:var(--paper);border-bottom:1px solid var(--line)}
+.zoomtools>:not(button){flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.zoomtools button{min-height:44px;min-width:44px}
+.zoomview{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;background:var(--white)}
+
+/* 枠の大きさ */
+@media (max-width:480px){
+:root{--gutter:12px}
+.top{gap:.35rem}
+.top button{min-width:42px;padding:0 .55em}
+.bar{gap:.4rem}
+.bar button{padding:.5em .75em}
+.option{gap:.65em;padding:.75em .8em}
+}
+@media (max-width:520px){.brand{font-size:0;gap:0}.brand svg,.brand img{height:calc(var(--ui)*1.46)}}
+@media (max-width:400px){.top{gap:.25rem}.top button,#smaller,#larger{min-width:40px;padding:0 .4em}.counter{padding:0}}
+@media (max-width:359.98px){.brand{display:none}.counter{margin-right:auto}}
+@media (max-height:620px){
+.top{min-height:48px;padding-top:.25rem;padding-bottom:.25rem}
+.bar{padding-top:.4rem;padding-bottom:.4rem}
+.bar button{min-height:46px}
+.sheet{padding-top:14px}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
+
+</style>
+</head>
+<body>
+<div id="app"></div><dialog id="zoom"></dialog><dialog id="confirm"></dialog>
+<script>window.replyTools = (function createReplyTools() {
+  const isDeferred = answer => Boolean(answer?.deferred);
+  const sameValue = (left, right) => Array.isArray(left) && Array.isArray(right)
+    ? left.length === right.length && left.every(value => right.includes(value))
+    : JSON.stringify(left) === JSON.stringify(right);
+  const isChanged = (mark, answer = {}) => !isDeferred(answer) && (Boolean(answer.other?.trim()) || (answer.value !== undefined && !sameValue(answer.value, mark.proposed)));
+  const quoteFromText = text => String(text ?? '').trim().slice(0, 20);
+  const removeBlueNote = (notes, id) => notes.filter(note => note.id !== id);
+  const chooseOption = (mark, answer = {}, value) => {
+    const next = { ...answer };
+    if (mark.type === 'multi') {
+      const values = Array.isArray(next.value) ? next.value.slice() : (Array.isArray(mark.proposed) ? mark.proposed.slice() : []);
+      const index = values.indexOf(value);
+      if (index >= 0) values.splice(index, 1); else values.push(value);
+      next.value = values;
+    } else next.value = value;
+    delete next.deferred;
+    delete next.other;
+    return next;
+  };
+  const setDeferred = (answer = {}, deferred) => ({ ...answer, deferred: Boolean(deferred) });
+  const replyFormat = data => {
+    const lines = [`【回答】${data.topic} r${String(data.round).padStart(2, '0')}`];
+    const enc = value => String(value ?? '').replace(/\r?\n/g, '↵');
+    for (const mark of data.marks) {
+      const answer = mark.answer ?? {};
+      if (mark.state === 'resolved') continue; // 前のラウンドで決まった赤。答える対象ではない
+      if (mark.state === 'later') { if (answer.reply) lines.push(`赤 ${mark.id} 返信 / ${enc(answer.reply)}`); continue; }
+      if (isDeferred(answer)) {
+        // 保留でも、書きかけの自由記述と返信は捨てずに載せる
+        const note = [mark.type === 'text' && typeof answer.value === 'string' ? answer.value.trim() : '', (answer.reply || '').trim()].filter(Boolean).join(' / ');
+        lines.push(`赤 ${mark.id} 保留${note ? ` / ${enc(note)}` : ''}`);
+      }
+      else if (answer.other?.trim()) lines.push(`赤 ${mark.id} その他 / ${enc(answer.other)}`);
+      else if (isChanged(mark, answer)) lines.push(`赤 ${mark.id} = ${Array.isArray(answer.value) ? answer.value.join(',') : enc(answer.value)}${answer.reply ? ` / ${enc(answer.reply)}` : ''}`);
+      else if (answer.reply) lines.push(`赤 ${mark.id} 返信 / ${enc(answer.reply)}`);
+    }
+    // 一度も開かなかった赤（案どおりで確定するが、見落としとして Claude が報告する）
+    if (data.unseen && data.unseen.length) lines.push(`未確認 ${data.unseen.join(',')}`);
+    // 青に種類は付けない（指摘か質問かは Claude が文面から判断する。r02 で確定）
+    for (const item of data.blue || []) lines.push(`青 @${item.at || '全体'}「${enc(item.quote || '')}」 ${enc(item.text || '')}`.trimEnd());
+    if (data.global) lines.push(`全体: ${data.global}`);
+    lines.push('---', '上の回答を反映してください。書いていない赤は案どおりで確定です。');
+    return lines.join('\n');
+  };
+  // 「直す」を選んだのに、何を直すかを書いていない赤
+  const fixWithoutReply = marks => marks
+    .filter(m => (!m.state || m.state === 'open') && m.type === 'confirm' && (m.answer || {}).value === 'fix' && !isDeferred(m.answer) && !String((m.answer || {}).reply || '').trim())
+    .map(m => m.id);
+  // 同じ節で、同じ形（type と選択肢）の赤が3件以上続くまとまり。本文の余白では「②+n」と1つにまとめて出す。
+  // items は本文の順に並んだ赤（{ id, section, m }）。返り値は id → { first, size }。
+  const sameShapeGroups = (items, min = 3) => {
+    const shape = m => `${m.type}|${(m.options || []).map(o => o.value).join(',')}`;
+    const groups = new Map();
+    for (let i = 0; i < items.length;) {
+      let j = i + 1;
+      while (j < items.length && items[j].section === items[i].section && shape(items[j].m) === shape(items[i].m)) j++;
+      if (j - i >= min) for (let k = i; k < j; k++) groups.set(items[k].id, { first: items[i].id, size: j - i });
+      i = j;
+    }
+    return groups;
+  };
+  return { isDeferred, isChanged, quoteFromText, removeBlueNote, chooseOption, setDeferred, replyFormat, fixWithoutReply, sameShapeGroups };
+})();</script>
+<script>window.PAD = {"topic":"gallery-tour","round":1,"title":"ギャラリーツアーの予約","tldrHtml":"\u003cp>満席になった後の案内と、当日の受付方法を決めます。\u003c/p>","carryOver":[],"marks":[{"id":"invite","kind":"question","title":"空きが出たら、誰に知らせますか？","type":"choice","at":"満席の回に空き","proposed":"next","allowDefer":true,"allowOther":true,"body":"キャンセル待ちの順番と、空席を埋める早さのどちらを優先するか決めます。","options":[{"value":"next","label":"先頭の1人に知らせる","effect":"辞退か期限切れで次の人に案内します。","descriptionHtml":"","effectHtml":"辞退か期限切れで次の人に案内します。"},{"value":"all","label":"全員に同時に知らせる","effect":"最初に返信した人が席を取れます。","descriptionHtml":"","effectHtml":"最初に返信した人が席を取れます。"}],"point":"残り1席に対して、3人がキャンセル待ちをしています。","premise":"順番に案内する場合、通知から **2時間** はその人の席を確保します。","sources":[{"file":"r01.doc.md","quote":"仮予約の期限は、通知から2時間です。"}],"state":"open","section":"キャンセル待ち","around":{"before":"","target":"\u003cp>各回の定員は12名です。満席の回に空きが出たら、キャンセル待ちの人にメールで案内します。\u003cbr>仮予約の期限は、通知から2時間です。\u003c/p>","after":"\u003cp>申し込みとキャンセルは参加者自身が行います。開催前日の正午に集合場所を案内します。\u003c/p>"},"pointHtml":"残り1席に対して、3人がキャンセル待ちをしています。","premiseHtml":"\u003cp>順番に案内する場合、通知から \u003cstrong>2時間\u003c/strong> はその人の席を確保します。\u003c/p>","whyHtml":"","bodyHtml":"\u003cp>キャンセル待ちの順番と、空席を埋める早さのどちらを優先するか決めます。\u003c/p>","resolutionHtml":"","figures":[{"type":"compare","labelHeader":"","columns":["順番に案内","一斉に案内"],"rows":[{"labelHtml":"通知先","cells":["先頭の1人","全員"],"differs":false},{"labelHtml":"優先する人","cells":["早く並んだ人","早く返信した人"],"differs":true}],"caption":"","noteHtml":""}],"terms":[],"sourcesHtml":["\u003ccode>r01.doc.md\u003c/code>：「仮予約の期限は、通知から2時間です。」"]},{"id":"notice","kind":"question","title":"どのタイミングでメールを送りますか？","type":"multi","at":"開催前日の正午","proposed":["book"],"body":"参加者に送る自動メールを選びます。","options":[{"value":"book","label":"予約が確定したとき","effect":"予約番号をすぐに届けます。","descriptionHtml":"","effectHtml":"予約番号をすぐに届けます。"},{"value":"eve","label":"開催の前日","effect":"前日に集合場所を再案内します。","descriptionHtml":"","effectHtml":"前日に集合場所を再案内します。"},{"value":"other","label":"別のタイミング","replyPrompt":"送るタイミングを書いてください","effect":"指定した時間に送ります。","descriptionHtml":"","effectHtml":"指定した時間に送ります。"}],"premise":"予約番号は当日の受付で使います。前日の案内には集合場所も載せられます。","state":"open","section":"通知","around":{"before":"\u003cp>各回の定員は12名です。満席の回に空きが出たら、キャンセル待ちの人にメールで案内します。\u003cbr>仮予約の期限は、通知から2時間です。\u003c/p>","target":"\u003cp>申し込みとキャンセルは参加者自身が行います。開催前日の正午に集合場所を案内します。\u003c/p>","after":"\u003cp>受付で予約番号を確認します。スマートフォンが使えない方には氏名で対応します。\u003cbr>受付は展示室の手前に置きます。\u003c/p>"},"pointHtml":"","premiseHtml":"\u003cp>予約番号は当日の受付で使います。前日の案内には集合場所も載せられます。\u003c/p>","whyHtml":"","bodyHtml":"\u003cp>参加者に送る自動メールを選びます。\u003c/p>","resolutionHtml":"","figures":[{"type":"svg","svg":"\u003csvg viewBox='0 0 600 126' xmlns='http://www.w3.org/2000/svg'>\u003crect width='600' height='126' rx='14' fill='#f4f2ed'/>\u003cpath d='M94 44 H506' fill='none' stroke='#98948b' stroke-width='3'/>\u003cg fill='#c23e32'>\u003ccircle cx='94' cy='44' r='12'/>\u003ccircle cx='300' cy='44' r='12'/>\u003c/g>\u003ccircle cx='506' cy='44' r='12' fill='#263746'/>\u003cg text-anchor='middle' font-size='22' font-weight='600' fill='#28323e'>\u003ctext x='94' y='98'>予約確定\u003c/text>\u003ctext x='300' y='98'>前日正午\u003c/text>\u003ctext x='506' y='98'>当日受付\u003c/text>\u003c/g>\u003c/svg>","caption":""}],"terms":[],"sourcesHtml":[]},{"id":"reception","kind":"issue","title":"受付で予約番号を確認する方針でよいですか？","type":"confirm","at":"予約番号を確認","proposed":"ok","body":"番号がわからない方には氏名を伺います。","allowDefer":true,"premise":"受付担当が番号を照合し、番号がない場合には氏名で確認します。","terms":[{"term":"予約番号","meansHtml":"予約確定メールに記載した番号です。"}],"state":"open","section":"当日の受付","around":{"before":"\u003cp>申し込みとキャンセルは参加者自身が行います。開催前日の正午に集合場所を案内します。\u003c/p>","target":"\u003cp>受付で予約番号を確認します。スマートフォンが使えない方には氏名で対応します。\u003cbr>受付は展示室の手前に置きます。\u003c/p>","after":""},"pointHtml":"","premiseHtml":"\u003cp>受付担当が番号を照合し、番号がない場合には氏名で確認します。\u003c/p>","whyHtml":"","bodyHtml":"\u003cp>番号がわからない方には氏名を伺います。\u003c/p>","resolutionHtml":"","figures":[{"type":"html","html":"\u003cdiv style='display:flex;align-items:center;gap:10px;font-weight:bold;justify-content:center'>\u003cdiv style='padding:16px;background:#e6f1ee;border-radius:10px'>番号を提示\u003c/div>\u003cspan>→\u003c/span>\u003cdiv style='padding:16px;background:#e6f1ee;border-radius:10px'>名簿と照合\u003c/div>\u003cspan>→\u003c/span>\u003cdiv style='padding:16px;background:#e6f1ee;border-radius:10px'>入場\u003c/div>\u003c/div>","caption":""}],"sourcesHtml":[],"options":[]},{"id":"place","kind":"question","title":"集合場所をどう案内しますか？","type":"text","at":"展示室の手前","body":"メールに載せる短い案内文を書いてください。","allowDefer":true,"premise":"初めて来る方が入り口から迷わず着けるようにします。","state":"open","section":"当日の受付","around":{"before":"\u003cp>申し込みとキャンセルは参加者自身が行います。開催前日の正午に集合場所を案内します。\u003c/p>","target":"\u003cp>受付で予約番号を確認します。スマートフォンが使えない方には氏名で対応します。\u003cbr>受付は展示室の手前に置きます。\u003c/p>","after":""},"pointHtml":"","premiseHtml":"\u003cp>初めて来る方が入り口から迷わず着けるようにします。\u003c/p>","whyHtml":"","bodyHtml":"\u003cp>メールに載せる短い案内文を書いてください。\u003c/p>","resolutionHtml":"","figures":[],"terms":[],"sourcesHtml":[],"options":[]},{"id":"guide","kind":"question","title":"外国語のガイドも用意しますか？","type":"text","state":"later","body":"次回の担当者会議で確認します。","section":"","around":null,"pointHtml":"","premiseHtml":"","whyHtml":"","bodyHtml":"\u003cp>次回の担当者会議で確認します。\u003c/p>","resolutionHtml":"","figures":[],"terms":[],"sourcesHtml":[],"options":[]},{"id":"size","kind":"adr","title":"各回の定員","type":"confirm","state":"resolved","resolution":"各回12名で決定しました。","section":"","around":null,"pointHtml":"","premiseHtml":"","whyHtml":"","bodyHtml":"","resolutionHtml":"\u003cp>各回12名で決定しました。\u003c/p>","figures":[],"terms":[],"sourcesHtml":[],"options":[]}]};
+window.PAD_KEY = "1684239bd22c95dd8b407e86140904d400142dbffecf4a9af0f25303b3032140";</script>
+<script>(() => {
+  'use strict';
+  /* Akapen Pad story.js：判断材料の表示、安全化、図の隔離と拡大 */
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const r1 = v => Math.round(v * 10) / 10;
+  const tpl = h => { const t = document.createElement('template'); t.innerHTML = String(h ?? ''); return t; };
+  const text = h => tpl(h).content.textContent.replace(/\s+/g, ' ').trim();
+  const opened = new Set();
+  const det = (k, s, h) => `<details data-k="${esc(k)}"${opened.has(k) ? ' open' : ''}><summary>${s}</summary>${h}</details>`;
+  const ICON = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+
+  /* clean：template経由の許可リスト。外部読込・script・id/class/style・イベント属性は通さない */
+  const DROP = /^(script|style|template|noscript|iframe|frame|frameset|object|embed|link|meta|base|title|head|form|input|button|textarea|select|svg|math|canvas|audio|video|source|track|portal|applet|dialog)$/;
+  const OK = new Set('p br hr div span strong b em i u s del ins mark small sub sup code kbd samp var pre blockquote q cite abbr time ul ol li dl dt dd h3 h4 h5 h6 table thead tbody tfoot tr th td caption colgroup col details summary img ruby rt rp wbr'.split(' '));
+  const KEEP = new Set('title colspan rowspan scope lang dir start reversed open alt width height datetime span align'.split(' '));
+  const BLOCK = /^(section|article|header|footer|aside|nav|main|figure|figcaption|center|address)$/;
+  function scrub(p) {
+    for (const n of [...p.childNodes]) {
+      if (n.nodeType === 3) continue;
+      const t = n.nodeType === 1 ? n.localName : '';
+      if (t === 'input' && n.getAttribute('type') === 'checkbox') { n.replaceWith(n.hasAttribute('checked') ? '☑ ' : '☐ '); continue; }
+      if (!t || DROP.test(t) || (t === 'img' && !/^data:image\/(png|gif|jpe?g|webp|svg\+xml)[;,]/i.test(n.getAttribute('src') || ''))) { n.remove(); continue; }
+      scrub(n);
+      const to = /^h[12]$/.test(t) ? 'h3' : t === 'a' ? 'span' : BLOCK.test(t) ? 'div' : OK.has(t) ? '' : '#';
+      if (to) {
+        const r = to === '#' ? new DocumentFragment() : document.createElement(to);
+        if (t === 'a' && n.getAttribute('href')) r.title = n.getAttribute('href');
+        r.append(...n.childNodes); n.replaceWith(r); continue;
+      }
+      for (const a of [...n.attributes]) if (!KEEP.has(a.name) && !(a.name === 'src' && t === 'img')) n.removeAttribute(a.name);
+    }
+  }
+  const clean = window.clean = h => { const t = tpl(h); scrub(t.content); return t.innerHTML.trim(); };
+
+  /* 図の隔離：HTMLはscript不可のsandbox+CSP、SVGはimg化（スクリプト・外部読込が働かない） */
+  const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'";
+  const URLA = /^(src|href|xlink:href|srcset|action|formaction|poster|background|data|ping|cite|longdesc|manifest|codebase|lowsrc)$/i;
+  const css = s => s.replace(/@import[^;]*;?/gi, '').replace(/url\(\s*(?!['"]?\s*(?:data:|#))[^)]*\)/gi, 'none');
+  function defang(root) {
+    root.querySelectorAll('script,iframe,frame,frameset,object,embed,link,meta,base,portal,applet,noscript').forEach(e => e.remove());
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      for (const a of [...(el.attributes || [])]) {
+        if (/^on/i.test(a.name) || (URLA.test(a.name) && !/^\s*(#|data:image\/)/i.test(a.value))) el.removeAttribute(a.name);
+        else if (a.name === 'style') a.value = css(a.value);
+      }
+      if (el.localName === 'style') el.textContent = css(el.textContent);
+    }
+  }
+  function frameDoc(src) {
+    const d = new DOMParser().parseFromString(src, 'text/html'), m = d.createElement('meta'), s = d.createElement('style');
+    defang(d);
+    m.httpEquiv = 'Content-Security-Policy'; m.content = CSP;
+    s.textContent = 'html,body{margin:0;background:#fff;color:#1f2328}body{padding:12px;font:16px/1.6 -apple-system,system-ui,"Hiragino Sans",sans-serif}';
+    d.head.prepend(m, s);
+    return '<!doctype html>' + d.documentElement.outerHTML;
+  }
+  function svgImg(src, alt) {
+    const s = new DOMParser().parseFromString(src, 'text/html').querySelector('svg');
+    if (!s) return '';
+    defang(s);
+    const g = a => (/^\s*[\d.]+\s*(px)?\s*$/.test(s.getAttribute(a) || '') ? parseFloat(s.getAttribute(a)) : 0);
+    const vb = (s.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    let w = g('width'), h = g('height');
+    if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) { const k = vb[3] / vb[2]; if (!w && !h) [w, h] = [vb[2], vb[3]]; else if (!h) h = w * k; else if (!w) w = h / k; }
+    else s.setAttribute('viewBox', `0 0 ${w ||= 800} ${h ||= 450}`);
+    s.setAttribute('width', w); s.setAttribute('height', h);
+    return `<img alt="${esc(alt)}" width="${Math.round(w)}" height="${Math.round(h)}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(s))}">`;
+  }
+
+  /* 図の組み立て */
+  const raw = f => ['svg', 'html', 'code', 'content', 'source'].map(k => f[k]).find(v => typeof v === 'string') || '';
+  function table(f) {
+    const cols = f.columns || [];
+    const rows = (f.rows || []).map(r => (Array.isArray(r) ? [r[0], r.slice(1), 0] : [r.labelHtml, r.cells, r.differs]));
+    return `<table class="compare">${cols.length ? `<thead><tr><th scope="col">${clean(f.labelHeader)}</th>${cols.map(c => `<th scope="col">${clean(c)}</th>`).join('')}</tr></thead>` : ''}<tbody>${rows.map(([l, cs, d]) => `<tr${d ? ' class="diff"' : ''}><th scope="row">${clean(l)}</th>${(cs || []).map(c => `<td>${clean(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  }
+  function fig(f, key) {
+    if (!f || typeof f !== 'object') return '';
+    const cap = clean(f.caption), alt = text(cap) || '図', src = raw(f), t = f.type, pre = `<pre><code>${esc(src)}</code></pre>`;
+    let body = '', more = '', attr = '';
+    if (t === 'compare') { body = table(f); if (f.noteHtml) more = `<p class="small">${clean(f.noteHtml)}</p>`; }
+    else if (t === 'mermaid') {
+      body = pre; attr = ` data-pad-mm="${esc(src)}"`;
+    } else if (t === 'svg' || (t !== 'html' && /^\s*(<\?xml|<svg)/i.test(src))) body = svgImg(src, alt) || pre;
+    else if (t === 'html' || /<[a-z]/i.test(src)) { body = `<iframe sandbox="allow-same-origin" referrerpolicy="no-referrer" tabindex="-1" title="${esc(alt)}" srcdoc="${esc(frameDoc(src))}"></iframe>`; attr = ' data-frame'; }
+    else if (/^data:image\/(png|gif|jpe?g|webp);/i.test(f.src || '')) body = `<img alt="${esc(alt)}" src="${esc(f.src)}">`;
+    else if (src) body = pre;
+    if (!body) return '';
+    return `<figure class="figure">${cap ? `<figcaption>${cap}</figcaption>` : ''}<div class="figbody"${attr}>${body}</div><p class="hint" data-wide hidden>横に長い図です。「拡大」で細部を確認できます。</p><button type="button" class="expand" aria-label="${esc('拡大表示：' + alt)}">${ICON}<span>拡大</span></button>${more}</figure>`;
+  }
+
+  /* 決めること→前提・なぜ→図→詳細（折りたたみ）。同文は一度だけ */
+  window.story = m => {
+    if (!m) return '';
+    const id = String(m.id ?? ''), seen = new Set([String(m.title ?? '').replace(/\s+/g, ' ').trim()]), out = [], more = [];
+    const once = h => { h = clean(h); const k = text(h); if (!k || seen.has(k)) return ''; seen.add(k); return h; };
+    let h;
+    if ((h = once(m.pointHtml))) out.push(`<div class="point">${h}</div>`);
+    if ((h = once(m.premiseHtml))) out.push(`<section class="premise"><h2>前提</h2>${h}</section>`);
+    if ((h = once(m.whyHtml))) out.push(`<section class="why"><h2>なぜ決めるのか</h2>${h}</section>`);
+    (m.figures || []).forEach((f, i) => out.push(fig(f, id + ':f' + i)));
+    const terms = (m.terms || []).filter(t => t && t.term);
+    if (terms.length) more.push(det(id + ':terms', `用語（${terms.length}）`, `<dl>${terms.map(t => `<dt>${esc(t.term)}</dt><dd>${clean(t.meansHtml)}</dd>`).join('')}</dl>`));
+    if ((h = once(m.bodyHtml))) more.push(det(id + ':body', '詳しい説明', h));
+    const a = m.around, s = v => clean(Array.isArray(v) ? v.join('') : v ?? '');
+    if (a && (a.before || a.target || a.after)) more.push(det(id + ':around', '周辺の本文', `<blockquote>${a.before ? `<div>${s(a.before)}</div>` : ''}${a.target ? `<div style="background:rgba(235,97,1,.12);border-radius:4px;padding:.2em .4em">${s(a.target)}</div>` : ''}${a.after ? `<div>${s(a.after)}</div>` : ''}</blockquote>`));
+    const src = (m.sourcesHtml || []).map(clean).filter(Boolean);
+    if (src.length) more.push(det(id + ':src', `根拠（${src.length}）`, `<ul>${src.map(x => `<li>${x}</li>`).join('')}</ul>`));
+    return out.join('') + more.join('');
+  };
+
+  /* 図枠の調整と #zoom */
+  const CSS = `.figure .figbody{overflow-x:auto;overflow-y:hidden}
+.figure .figbody>img,.figure .figbody>svg{display:block;max-width:100%;height:auto;margin:0 auto}
+.figure .figbody[data-frame]{position:relative;height:20rem;overflow:hidden;padding:0}
+.figure iframe{width:100%;height:100%}
+.figure iframe,#zoom iframe{display:block;border:0;transform-origin:0 0;pointer-events:none;background:#fff}
+.figure [hidden]{display:none!important}
+:where(.figure .hint){font-size:.85em;opacity:.75;margin:.4em 0}
+:where(.figure pre){overflow-x:auto;white-space:pre}
+:where(#zoom[open]){display:flex;flex-direction:column;box-sizing:border-box;width:96vw;height:94vh;max-width:none;max-height:none;padding:0}
+:where(#zoom .zoomtools){display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;padding:.5rem}
+#zoom .zoomview{flex:1 1 auto;min-height:0;position:relative;overflow:hidden;cursor:grab;touch-action:none;user-select:none;overscroll-behavior:contain}
+:where(#zoom .zoomview){background:#fff}
+#zoom .zoomview.drag{cursor:grabbing}
+#zoom .zoomstage{position:absolute;left:0;top:0;width:max-content;transform-origin:0 0}
+#zoom .zoomstage>img,#zoom .zoomstage>svg{display:block;max-width:none}`;
+  let ready, ro, Z = { s: 1, x: 0, y: 0 }, zv, zs, zo, opener;
+  const hint = (b, on) => { const p = b.parentNode.querySelector('[data-wide]'); if (p) p.hidden = !on; };
+  function frame(fr) {
+    const d = fr.contentDocument, b = fr.parentNode, W = b && b.clientWidth;
+    if (!d || d.URL !== 'about:srcdoc' || !W) return;
+    const e = d.documentElement;
+    if (!e || d.readyState === 'loading') return;
+    const m = w => ((fr.style.cssText = `width:${w}px;height:0`), [e.scrollWidth, e.scrollHeight]);
+    let [w, h] = m(W);
+    if (w > W) h = m(w)[1]; else w = W;
+    const s = W / w;
+    fr.dataset.w = w; fr.dataset.h = h;
+    fr.style.cssText = `width:${w}px;height:${h}px;transform:scale(${s})`;
+    b.style.height = Math.ceil(h * s) + 'px';
+    hint(b, s < 0.8);
+  }
+  function fit(b) {
+    const fr = b.querySelector(':scope>iframe');
+    if (fr) return frame(fr);
+    const g = b.querySelector(':scope>img,:scope>svg'), n = g && +g.getAttribute('width');
+    hint(b, n ? g.getBoundingClientRect().width < n * 0.8 : b.scrollWidth > b.clientWidth + 2);
+  }
+  function paint() {
+    const r = zv.getBoundingClientRect(), w = zs.offsetWidth * Z.s, h = zs.offsetHeight * Z.s;
+    Z.x = Math.min(r.width - 48, Math.max(48 - w, Z.x)); Z.y = Math.min(r.height - 48, Math.max(48 - h, Z.y));
+    zs.style.transform = `translate(${Z.x}px,${Z.y}px) scale(${Z.s})`;
+    zo.value = Math.round(Z.s * 100) + '%';
+  }
+  function act(k, f = 1, p) {
+    if (!zv) return;
+    const r = zv.getBoundingClientRect(), cw = zs.offsetWidth || 1, ch = zs.offsetHeight || 1;
+    if (k === 'fit' || k === 'one') {
+      const s = k === 'one' ? 1 : Math.min(r.width / cw, r.height / ch, 2) * 0.96;
+      Z = { s, x: Math.max(0, (r.width - cw * s) / 2), y: Math.max(0, (r.height - ch * s) / 2) };
+    } else {
+      const s = Math.min(8, Math.max(0.1, Z.s * f)), [px, py] = p || [r.width / 2, r.height / 2];
+      Z = { s, x: px - ((px - Z.x) * s) / Z.s, y: py - ((py - Z.y) * s) / Z.s };
+    }
+    paint();
+  }
+  function init() {
+    if (ready) return;
+    ready = 1;
+    const st = document.createElement('style'); st.textContent = CSS; document.head.append(st);
+    document.addEventListener('toggle', e => { const k = e.target.dataset?.k; if (k) e.target.open ? opened.add(k) : opened.delete(k); }, true);
+    ro = new ResizeObserver(es => es.forEach(e => { const b = e.target, w = b.clientWidth; if (w && w !== b._w) { b._w = w; fit(b); } }));
+    const z = document.getElementById('zoom');
+    if (!z) return;
+    z.setAttribute('aria-label', '図の拡大表示');
+    let drag = null, self = false;
+    const at = e => { const r = zv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    z.addEventListener('wheel', e => {
+      e.preventDefault(); e.stopPropagation();
+      if (!zv) return;
+      const k = e.deltaMode ? 16 : 1;
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { Z.x -= e.deltaX * k; return paint(); }
+      act('z', Math.min(2, Math.max(0.5, Math.exp((-e.deltaY * k) / 400))), zv.contains(e.target) ? at(e) : null);
+    }, { passive: false });
+    z.addEventListener('pointerdown', e => {
+      self = e.target === z;
+      if (e.button || !zv?.contains(e.target)) return;
+      drag = [e.clientX - Z.x, e.clientY - Z.y]; zv.setPointerCapture(e.pointerId); zv.classList.add('drag');
+    });
+    z.addEventListener('pointermove', e => { if (drag && zv) { Z.x = e.clientX - drag[0]; Z.y = e.clientY - drag[1]; paint(); } });
+    const up = () => { drag = null; zv?.classList.remove('drag'); };
+    z.addEventListener('pointerup', up); z.addEventListener('pointercancel', up);
+    z.addEventListener('click', e => {
+      e.stopPropagation();
+      const k = e.target.closest('[data-z]')?.dataset.z;
+      if (k === 'close' || (e.target === z && self)) z.close();
+      else if (k === 'in' || k === 'out') act('z', k === 'in' ? 1.25 : 0.8);
+      else if (k) act(k);
+    });
+    z.addEventListener('dblclick', e => { if (zv?.contains(e.target)) act('z', 2, at(e)); });
+    z.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (!zv || e.metaKey || e.ctrlKey) return;
+      const k = e.key, f = { '+': 1.25, '=': 1.25, ';': 1.25, '-': 0.8 }[k], d = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] }[k];
+      if (f) act('z', f); else if (k === '0') act('fit'); else if (k === '1') act('one'); else if (d) { Z.x += d[0]; Z.y += d[1]; paint(); } else return;
+      e.preventDefault();
+    });
+    z.addEventListener('close', () => { z.textContent = ''; zv = zs = zo = null; if (opener?.isConnected) opener.focus({ preventScroll: true }); });
+  }
+  function zoom(b, x) {
+    init();
+    const z = document.getElementById('zoom');
+    if (!z || z.open) return;
+    opener = x;
+    z.innerHTML = '<div class="zoomtools" role="toolbar" aria-label="図の操作"><button type="button" data-z="out" aria-label="縮小">−</button><output>100%</output><button type="button" data-z="in" aria-label="拡大">＋</button><button type="button" data-z="fit">全体</button><button type="button" data-z="one">等倍</button><button type="button" data-z="close">閉じる</button></div><div class="zoomview" tabindex="0" aria-label="図。ホイールで拡大・縮小、ドラッグで移動"><div class="zoomstage"></div></div>';
+    zv = z.querySelector('.zoomview'); zs = zv.firstChild; zo = z.querySelector('output');
+    const fr = b.querySelector(':scope>iframe');
+    if (fr) { const c = fr.cloneNode(); c.style.cssText = `width:${fr.dataset.w || 800}px;height:${fr.dataset.h || 600}px`; zs.append(c); }
+    else zs.append(...[...b.children].map(n => n.cloneNode(true)));
+    z.showModal(); zv.focus({ preventScroll: true });
+    requestAnimationFrame(() => act('fit'));
+  }
+  window.mountStory = () => {
+    document.querySelectorAll('#scroll .sheet').forEach(sh => {
+      const c = sh.querySelector('.choices'), ds = [...sh.querySelectorAll(':scope>details:is([data-k$=":body"],[data-k$=":around"],[data-k$=":src"])')];
+      if (ds.length === 1 && ds[0].matches('[data-k$=":body"]') && !sh.querySelector('.point,.premise,.why,.figure')) {
+        if (!ds[0].dataset.auto) { ds[0].dataset.auto = '1'; ds[0].open = true; }
+      } else if (c) c.after(...ds.filter(d => c.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_PRECEDING));
+    });
+    init(); ro.disconnect();
+    document.querySelectorAll('.figure').forEach(f => {
+      const b = f.querySelector('.figbody'), x = f.querySelector('.expand');
+      if (!b) return;
+      const fr = b.querySelector(':scope>iframe');
+      if (x) x.onclick = e => { e.preventDefault(); e.stopPropagation(); zoom(b, x); };
+      if (fr) { fr.onload = () => frame(fr); frame(fr); }
+      b._w = 0; ro.observe(b);
+    });
+  };
+})();
+</script>
+<script>(function () {
+  'use strict';
+  // Akapen Pad controller：1件ずつ判断 → 一覧で見直し → 回答をコピー。外部送信なし。
+  const P = window.PAD || { marks: [] }, T = window.replyTools, app = document.getElementById('app');
+  if (!app) return;
+  if (!T) { app.textContent = '回答処理（replyTools）を読み込めませんでした。'; return; }
+  const $ = s => document.querySelector(s);
+  const KEY = 'akapen-pad:' + (window.PAD_KEY || `${P.topic}-${P.round}`), ZKEY = 'akapen-pad:scale';
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const C = h => h ? (window.clean ? window.clean(String(h)) : esc(h)) : '';
+  const cut = s => { s = String(s ?? ''); return esc(s.length > 80 ? s.slice(0, 80) + '…' : s); };
+  const clone = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+  const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* 保存できなくても動かす */ } };
+  const load = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const story = m => { try { return window.story ? window.story(m) : ''; } catch (e) { return ''; } };
+
+  const M = (P.marks || []).map(m => {
+    const n = { ...m, state: m.state || 'open', options: m.options || [] };
+    if (n.type === 'confirm') {
+      if (!n.options.length) n.options = [{ label: 'このままでよい', value: 'ok' }, { label: '直す', value: 'fix', replyPrompt: 'どこをどう直すか' }];
+      if (n.proposed === undefined) n.proposed = 'ok';
+    }
+    if (n.type === 'multi') n.proposed = n.proposed == null ? [] : [].concat(n.proposed);
+    return n;
+  });
+  const open = M.filter(m => m.state === 'open');
+  const byId = id => M.find(m => m.id === id);
+
+  let S = { done: {}, draft: {}, skip: [], undo: [], global: '' };
+  try { const r = JSON.parse(load(KEY) || 'null'); if (r && r.done && typeof r.done === 'object') S = { ...S, ...r }; } catch (e) { /* 壊れた保存は無視 */ }
+  const save = () => store(KEY, JSON.stringify(S));
+  let scale = Math.min(1.5, Math.max(0.85, +load(ZKEY) || 1)), lock = 0;
+
+  const undecided = () => open.filter(m => !S.done[m.id]);
+  const cur = () => S.at ? byId(S.at) : null;
+  const draft = m => S.draft[m.id] || (S.draft[m.id] = m.state === 'open' ? { value: clone(m.proposed) } : {});
+  const vals = a => [].concat(a.value ?? []).map(String);
+  const isOther = a => typeof a.other === 'string';
+  const label = (m, v) => (m.options.find(o => String(o.value) === String(v)) || {}).label ?? v;
+  const valText = (m, v) => m.type === 'text' ? String(v ?? '') : [].concat(v ?? []).map(x => label(m, x)).join('、');
+  const needReply = (m, a) => {
+    if (isOther(a) || m.state !== 'open') return '';
+    const ps = m.options.filter(o => vals(a).includes(String(o.value))).map(o => o.replyPrompt).filter(Boolean);
+    if (m.type === 'confirm' && a.value === 'fix' && !ps.length) ps.push('どこをどう直すか');
+    return ps.join(' / ');
+  };
+  const problem = (m, a) => {
+    if (m.state !== 'open') return null;
+    if (m.type === 'text') return String(a.value ?? '').trim() ? null : ['記述を入力してください。', 'value'];
+    if (isOther(a)) return a.other.trim() ? null : ['「その他」の内容を入力してください。', 'other'];
+    if (!vals(a).length) return ['選択肢を選んでください。', ''];
+    const p = needReply(m, a);
+    return p && !String(a.reply ?? '').trim() ? [`返信を書いてください：${p}`, 'reply'] : null;
+  };
+  const tidy = (m, a) => {
+    for (const k of ['reply', 'other']) if (typeof a[k] === 'string') { a[k] = a[k].trim(); if (!a[k]) delete a[k]; }
+    if (m.type === 'text' && typeof a.value === 'string') a.value = a.value.trim();
+    if (m.state !== 'open') delete a.value;
+    return a;
+  };
+  const data = () => ({
+    topic: P.topic, round: P.round, global: (S.global || '').trim(),
+    unseen: undecided().map(m => m.id),
+    marks: M.map(m => ({ ...m, answer: m.state === 'resolved' ? {} : S.done[m.id] || {} }))
+  });
+  const out = () => { const t = $('#output'); if (t) t.value = T.replyFormat(data()); };
+  const note = t => { const e = $('.error'); if (e) e.textContent = t; };
+
+  const show = (id, fi) => {
+    S.at = id || null; S.fi = !!(id && fi);
+    if (id && S.done[id]) S.draft[id] = clone(S.done[id]); // 未確定の再編集は捨て、送る内容と表示を一致させる
+    save(); render();
+  };
+  const advance = m => {
+    if (S.fi || m.state !== 'open') return show(null);
+    const i = open.indexOf(m), rest = undecided().filter(x => x !== m && !S.skip.includes(x.id));
+    const n = rest.find(x => open.indexOf(x) > i) || rest[0];
+    show(n ? n.id : null);
+  };
+  const commit = (m, a) => {
+    S.undo = S.undo.concat({ id: m.id, prev: S.done[m.id] || null }).slice(-30);
+    S.done[m.id] = a; S.draft[m.id] = clone(a);
+    S.skip = S.skip.filter(id => id !== m.id);
+    advance(m);
+  };
+  const ask = (msg, ok, fn) => {
+    const d = $('#confirm');
+    if (!d || !d.showModal) { if (window.confirm(msg)) fn(); return; }
+    d.innerHTML = `<p>${esc(msg)}</p><div><button type="button">戻って確認</button> <button type="button" class="primary" data-yes>${esc(ok)}</button></div>`;
+    const t0 = Date.now();
+    d.onclick = e => { const b = e.target.closest('button'); if (!b || Date.now() - t0 < 600) return; d.close(); if (b.hasAttribute('data-yes')) fn(); };
+    d.showModal(); d.querySelector('button').focus();
+  };
+  const copyNow = () => {
+    const t = $('#output'); out(); t.focus({ preventScroll: true }); t.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    const fail = () => note('自動でコピーできませんでした。選択中の回答を ⌘C（Ctrl+C）でコピーしてください。');
+    if (ok) note('コピーしました。貼り付けて送ってください（自動送信はしません）。');
+    else if (navigator.clipboard) navigator.clipboard.writeText(t.value).then(() => note('コピーしました。'), fail);
+    else fail();
+  };
+
+  const act = {
+    decide() {
+      const m = cur(); if (!m || m.state === 'resolved') return show(null);
+      const a = { ...draft(m) }; delete a.deferred;
+      const err = problem(m, a);
+      if (err) { note(err[0]); const f = err[1] && $('#' + err[1]); return f ? f.focus() : $('.choices')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+      commit(m, tidy(m, a));
+    },
+    defer() { const m = cur(); if (m && m.allowDefer && m.state === 'open') commit(m, tidy(m, T.setDeferred(draft(m), true))); },
+    skip() {
+      const m = cur(); if (!m) return;
+      if (m.state === 'open' && !S.done[m.id] && !S.skip.includes(m.id)) S.skip.push(m.id);
+      advance(m);
+    },
+    undo() {
+      const u = S.undo.pop(); if (!u) return;
+      const back = clone(S.done[u.id]); if (back) delete back.deferred;
+      if (u.prev) S.done[u.id] = u.prev; else { delete S.done[u.id]; S.draft[u.id] = back; }
+      show(u.id, S.fi || !S.at);
+    },
+    index() { show(null); },
+    copy() {
+      const d = data(), bad = T.fixWithoutReply(d.marks);
+      if (bad.length) return note(`「直す」の返信がありません：${bad.join('、')}`);
+      if (d.unseen.length) ask(`未決定が ${d.unseen.length} 件あります（${d.unseen.join('、')}）。このままコピーすると「未確認」として報告され、案どおり確定として扱われます。`, '未決定のままコピー', copyNow);
+      else copyNow();
+    }
+  };
+
+  const LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#c8312b"/><path d="M7 17l1-4 7-7 3 3-7 7z" fill="#fff"/></svg>';
+  const head = () => {
+    const n = open.length, d = n - undecided().length;
+    return `<header class="top"><span class="brand">${LOGO}Akapen Pad</span><span class="counter">決定 ${d}/${n}</span>` +
+      '<button type="button" id="smaller" aria-label="文字を小さく">A−</button><button type="button" id="larger" aria-label="文字を大きく">A＋</button>' +
+      '<button type="button" id="up" aria-label="1画面上へ">▲</button><button type="button" id="down" aria-label="1画面下へ">▼</button>' +
+      `<button type="button" id="index">一覧</button></header><div class="track"><i style="width:${n ? Math.round(d / n * 100) : 100}%"></i></div>`;
+  };
+  const foot = m => {
+    const b = (id, t, c) => `<button type="button" id="${id}"${c ? ` class="${c}"` : ''}${id === 'undo' && !S.undo.length ? ' disabled' : ''}>${t}</button>`;
+    if (!m) return `<footer class="bar">${b('undo', '戻す')}${b('copy', '回答をコピー', 'primary')}</footer>`;
+    if (m.state === 'resolved') return `<footer class="bar">${b('undo', '戻す')}${b('decide', '一覧へ', 'primary')}</footer>`;
+    const lat = m.state === 'later';
+    return `<footer class="bar">${b('undo', '戻す')}${b('skip', lat || S.fi ? '一覧へ' : 'あとで')}${m.allowDefer && !lat ? b('defer', '保留') : ''}${b('decide', lat ? '返信を確定' : '決定', 'primary')}</footer>`;
+  };
+  const jump = m => m && m.state === 'open' && /^(choice|confirm|multi)$/.test(m.type) ? '<button type="button" id="jump" style="display:flex;flex:none;align-items:center;gap:.5em;width:100%;box-sizing:border-box;height:44px;min-height:44px;margin:0;padding:0 var(--edge);border:0;border-top:1px solid var(--line);border-radius:0;background:var(--paper);color:var(--ink)"><span style="flex:none">選択中</span><strong id="jumpv" style="min-width:0;overflow:hidden;text-overflow:ellipsis"></strong><span style="flex:none" aria-hidden="true">⌄</span><span style="flex:none;margin-left:auto;color:var(--shu-ink)">選択肢へ ↓</span></button>' : '';
+  const opt = (m, o) => `<button type="button" class="option" data-opt="${esc(o.value)}" aria-pressed="false"><span class="check" aria-hidden="true"></span><span class="copy"><strong>${esc(o.label ?? o.value)}</strong>` +
+    (o.descriptionHtml ? `<span class="small">${C(o.descriptionHtml)}</span>` : '') +
+    (o.effectHtml ? `<span class="small">影響：${C(o.effectHtml)}</span>` : '') +
+    (o.replyPrompt ? `<span class="small">選ぶと返信が必要：${esc(o.replyPrompt)}</span>` : '') +
+    `</span>${vals({ value: m.proposed }).includes(String(o.value)) ? '<span class="badge">案</span>' : ''}</button>`;
+  const card = m => {
+    const lat = m.state === 'later', ro = m.state === 'resolved';
+    const where = ro ? '決定済み' : lat ? '後のラウンド・返信のみ' : `問い ${open.indexOf(m) + 1}/${open.length}`;
+    let h = `<p class="eyebrow">${[m.section, where, m.type === 'multi' && !lat && !ro ? '複数選択可' : '', m.id].filter(Boolean).map(esc).join(' · ')}</p><h1>${esc(m.title || m.id)}</h1>${story(m)}`;
+    if (ro) return h + (m.resolutionHtml ? `<div class="choices"><div class="option" aria-pressed="true"><span class="check" aria-hidden="true">✓</span><span class="copy"><strong>決まったこと</strong><span class="small">${C(m.resolutionHtml)}</span></span></div></div>` : '');
+    if (!lat && m.type === 'text') h += '<label><span>記述（必須）</span><textarea id="value" rows="6"></textarea></label>';
+    else if (!lat) h += `<div class="choices">${m.options.map(o => opt(m, o)).join('')}` +
+      (m.allowOther ? '<button type="button" class="option" data-other aria-pressed="false"><span class="check" aria-hidden="true"></span><span class="copy"><strong>その他</strong><span class="small">選択肢にない答えを書く</span></span></button>' : '') + '</div>' +
+      (m.allowOther ? '<label style="display:none"><span>その他の内容（必須）</span><textarea id="other" rows="3"></textarea></label>' : '');
+    if (m.type !== 'text' || lat) h += '<label><span></span><textarea id="reply" rows="3"></textarea></label>';
+    return h + '<p class="error" role="alert"></p>';
+  };
+  const status = m => {
+    const a = S.done[m.id];
+    if (m.state === 'resolved') return ['決定済み', ''];
+    if (m.state === 'later') return a && a.reply ? ['返信', cut(a.reply)] : ['後のラウンド', ''];
+    if (!a) return [S.skip.includes(m.id) ? 'あとで' : '未決定', '案：' + (cut(valText(m, m.proposed)) || '—')];
+    const r = a.reply ? ' / ' + cut(a.reply) : '';
+    if (a.deferred) return ['保留', r.slice(3)];
+    if (a.other) return ['その他', cut(a.other)];
+    return [T.isChanged(m, a) ? '変更' : '案どおり', cut(valText(m, a.value)) + r];
+  };
+  const summary = () => {
+    const u = undecided().length;
+    const co = [].concat(P.carryOver || []).map(x => typeof x === 'string' ? C(x) : x ? esc(x.text || x.title) + (x.noteHtml ? `<div class="small">${C(x.noteHtml)}</div>` : '') : '').filter(Boolean);
+    return `<p class="eyebrow">${esc(P.topic)} r${esc(String(P.round ?? '').padStart(2, '0'))} · まとめ</p><h1>${esc(P.title || 'まとめと回答')}</h1>` +
+      (P.tldrHtml ? `<div class="point">${C(P.tldrHtml)}</div>` : '') +
+      (co.length ? `<details><summary>前回からの持ち越し</summary>${co.map(x => `<div>${x}</div>`).join('')}</details>` : '') +
+      `<p class="small">${u ? `未決定 ${u} 件（行を押すと開きます）` : 'すべて決定しました。'}</p>` +
+      M.map(m => { const [b, d] = status(m); return `<button type="button" class="review" data-id="${esc(m.id)}"><span class="badge">${b}</span><span class="copy"><strong>${esc(m.id)}　${esc(m.title || '')}</strong>${d ? `<span class="small">${d}</span>` : ''}</span></button>`; }).join('') +
+      '<label><span>全体コメント（1行・任意）</span><input id="global" type="text" maxlength="400" autocomplete="off"></label>' +
+      '<label><span>回答（コピーして Claude に貼り付け）</span><textarea id="output" rows="8" readonly></textarea></label><p class="error" role="status"></p>';
+  };
+  const fill = m => {
+    const a = draft(m);
+    for (const k of ['value', 'other', 'reply']) { const t = $('#' + k); if (t) t.value = typeof a[k] === 'string' ? a[k] : ''; }
+  };
+  const sync = m => { // 選択は表示をその場で更新するだけ（再描画しないので位置が飛ばない）
+    const a = draft(m), oth = isOther(a), on = vals(a);
+    app.querySelectorAll('.option[data-opt],.option[data-other]').forEach(b => {
+      const p = b.hasAttribute('data-other') ? oth : !oth && on.includes(b.dataset.opt);
+      b.setAttribute('aria-pressed', String(p)); b.firstChild.textContent = p ? '✓' : '';
+    });
+    const j = $('#jumpv'); if (j) j.textContent = oth ? 'その他' : on.length ? valText(m, on) : '未選択';
+    const o = $('#other'); if (o) { o.parentNode.style.display = oth ? '' : 'none'; if (!oth) o.value = ''; }
+    const r = $('#reply');
+    if (r) {
+      const p = needReply(m, a);
+      r.parentNode.style.display = oth ? 'none' : '';
+      r.previousElementSibling.textContent = p ? `返信（必須）：${p}` : m.state === 'later' ? '返信（任意）' : '補足・返信（任意）';
+      r.placeholder = p || '';
+    }
+  };
+  const render = () => {
+    const m = cur();
+    app.innerHTML = head() + `<main id="scroll" tabindex="-1"><div class="sheet">${m ? card(m) : summary()}</div></main>` + jump(m) + foot(m);
+    if (m) { fill(m); sync(m); } else { $('#global').value = S.global || ''; out(); }
+    try { if (window.mountStory) window.mountStory(); } catch (e) { /* 図の調整失敗でも操作は続ける */ }
+    $('#scroll').focus({ preventScroll: true });
+  };
+
+  const STEPS = [0.85, 0.92, 1, 1.1, 1.2, 1.35, 1.5];
+  const setScale = v => {
+    const s = $('#scroll'), r = s ? s.scrollTop / Math.max(1, s.scrollHeight) : 0;
+    scale = v; document.documentElement.style.setProperty('--scale', String(v)); store(ZKEY, String(v));
+    if (s) s.scrollTop = r * s.scrollHeight;
+  };
+  const zoom = d => { const i = STEPS.findIndex(x => x >= scale - 0.001); setScale(STEPS[Math.max(0, Math.min(STEPS.length - 1, (i < 0 ? STEPS.length - 1 : i) + d))]); };
+  const page = d => { const s = $('#scroll'); if (s) s.scrollBy({ top: d * 0.85 * s.clientHeight, behavior: 'smooth' }); };
+
+  app.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled || Date.now() < lock) return; // 画面切替直後の2回目のクリックは無視（連打・ダブルクリック対策）
+    const m = cur();
+    if (m && b.matches('.option[data-opt]')) {
+      const o = m.options.find(x => String(x.value) === b.dataset.opt);
+      if (o) { S.draft[m.id] = T.chooseOption(m, draft(m), o.value); note(''); save(); sync(m); }
+      return;
+    }
+    if (m && b.hasAttribute('data-other')) {
+      const a = draft(m); delete a.deferred; if (!isOther(a)) a.other = '';
+      save(); sync(m); return $('#other').focus({ preventScroll: true });
+    }
+    if (b.id === 'smaller' || b.id === 'larger') return zoom(b.id === 'larger' ? 1 : -1);
+    if (b.id === 'jump') return $('.choices')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    if (b.id === 'up' || b.id === 'down') return page(b.id === 'down' ? 1 : -1);
+    lock = Date.now() + 700;
+    if (b.classList.contains('review')) return show(b.dataset.id, true);
+    if (act[b.id]) act[b.id]();
+  });
+  app.addEventListener('input', e => {
+    const t = e.target, m = cur();
+    if (t.id === 'global') { S.global = t.value.replace(/\s*[\r\n]+\s*/g, ' '); save(); return out(); }
+    if (!m || !['value', 'other', 'reply'].includes(t.id)) return;
+    draft(m)[t.id] = t.value; note(''); save();
+  });
+  document.addEventListener('keydown', e => {
+    if (!/^Page(Up|Down)$/.test(e.key) || /^(TEXTAREA|INPUT)$/.test(e.target.tagName)) return;
+    const s = $('#scroll');
+    if (s && !s.contains(e.target)) { e.preventDefault(); page(e.key === 'PageDown' ? 1 : -1); }
+  });
+
+  setScale(scale);
+  if (S.at === undefined || (S.at && !byId(S.at))) { const f = undecided()[0]; S.at = f ? f.id : null; }
+  show(S.at, S.fi);
+})();
+</script>
+</body>
+</html>

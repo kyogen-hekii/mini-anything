@@ -1,0 +1,12 @@
+{
+ "schema":"answer-view/3","topic":"gallery-tour","round":1,"title":"ギャラリーツアーの予約","doc":"r01.doc.md",
+ "tldr":"満席になった後の案内と、当日の受付方法を決めます。",
+ "marks":[
+  {"id":"invite","kind":"question","title":"空きが出たら、誰に知らせますか？","type":"choice","at":"満席の回に空き","proposed":"next","allowDefer":true,"allowOther":true,"body":"キャンセル待ちの順番と、空席を埋める早さのどちらを優先するか決めます。","options":[{"value":"next","label":"先頭の1人に知らせる"},{"value":"all","label":"全員に同時に知らせる"}]},
+  {"id":"notice","kind":"question","title":"どのタイミングでメールを送りますか？","type":"multi","at":"開催前日の正午","proposed":["book"],"body":"参加者に送る自動メールを選びます。","options":[{"value":"book","label":"予約が確定したとき"},{"value":"eve","label":"開催の前日"},{"value":"other","label":"別のタイミング","replyPrompt":"送るタイミングを書いてください"}]},
+  {"id":"reception","kind":"issue","title":"受付で予約番号を確認する方針でよいですか？","type":"confirm","at":"予約番号を確認","proposed":"ok","body":"番号がわからない方には氏名を伺います。","allowDefer":true},
+  {"id":"place","kind":"question","title":"集合場所をどう案内しますか？","type":"text","at":"展示室の手前","body":"メールに載せる短い案内文を書いてください。","allowDefer":true},
+  {"id":"guide","kind":"question","title":"外国語のガイドも用意しますか？","type":"text","state":"later","body":"次回の担当者会議で確認します。"},
+  {"id":"size","kind":"adr","title":"各回の定員","type":"confirm","state":"resolved","resolution":"各回12名で決定しました。"}
+ ]
+}
