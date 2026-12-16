@@ -1,0 +1,66 @@
+<!doctype html><html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>html,body{overflow:hidden;margin:0;padding:0;height:100%}</style><div id="stream-box" tabindex="-1" style="width:744px;height:540px"><video style="width:744px;height:540px"></video><div id="video-wrapper" style="width:744px;height:540px"></div></div><div class="paste-board"><textarea></textarea><button></button></div>
+<script>
+const log=x=>window.webkit.messageHandlers.test.postMessage(x);
+onerror=(msg,u,l)=>log('FAIL '+msg+' '+l);
+const fake={active:true};
+for(const [k,v] of Object.entries({srcObject:fake,videoWidth:2560,videoHeight:1440,readyState:4,paused:false}))Object.defineProperty(HTMLVideoElement.prototype,k,{configurable:true,get:()=>v,set:()=>{}});
+HTMLVideoElement.prototype.play=()=>Promise.resolve();
+let rec;
+window.SpeechRecognition=class{
+ start(){rec=this}
+ stop(){this.onend()}
+ abort(){}
+};
+let output=[],down=[],alt=false,units=[],originalPaste='';
+for(const name of ['keydown','keyup'])document.getElementById('stream-box').addEventListener(name,e=>{
+ output.push(name+' '+e.code);
+ if(e.code==='AltLeft')alt=e.type==='keydown';
+ else if(alt&&e.type==='keydown')units.push(e.key);
+ if(e.type==='keydown')down.push(e.code);
+ else down=down.filter(c=>c!==e.code)
+});
+document.querySelector('.paste-board button').onclick=()=>{const el=document.querySelector('.paste-board textarea');originalPaste=el.value;el.value=''};
+log('start '+location.origin+' '+document.visibilityState);
+</script>
+<script>
+MINI_SOURCE
+</script>
+<script>
+(async()=>{
+ const wait=t=>new Promise(r=>setTimeout(r,t)),ok=(x,n)=>{if(!x)throw Error(n);log('ok '+n)};
+ await wait(300);
+ const api=window.__miniKVM,host=document.getElementById('mini-kvm-ui'),root=host.shadowRoot,el=k=>root.getElementById(k);
+ ok(api.status().ready && api.status().version===4.0,'4.0 ready');
+ const h=el('mkHandle'),bar=el('mkTabs'),show=e=>!!e.getClientRects().length
+ function press(k){ok(show(el(k)),'visible '+k);el(k).click()}
+ const pointer=(action,x=370,y=15,e=h,id=1)=>e.dispatchEvent(new PointerEvent('pointer'+action,{pointerType:'touch',isPrimary:id===1,button:0,pointerId:id,clientX:x,clientY:y,bubbles:true,cancelable:true}))
+ function gesture(dx,dy){pointer('down');if(dx||dy)pointer('move',370+dx,15+dy);pointer('up',370+dx,15+dy)}
+ async function expect(key){
+  await wait(315)
+  log(output.join(','))
+  ok(!down.length && output.join()===['keydown ControlLeft','keydown ShiftLeft','keydown Key'+key,'keyup Key'+key,'keyup ShiftLeft','keyup ControlLeft'].join(),'one chord + release '+key)
+  output=[];await wait(370)
+ }
+ ok(!show(h),'off by default')
+ press('reveal');press('more');await wait(120)
+ const bounds=bar.getBoundingClientRect(),o=el('options').getBoundingClientRect()
+ ok(bounds.left>=0&&bounds.top>=0&&bounds.right<=innerWidth+1&&bounds.bottom<=innerHeight,'bar on screen')
+ ok(bounds.bottom<=o.top||bounds.right<=o.left||bounds.left>=o.right||bounds.top>=o.bottom,'no overlap')
+ press('mkEnable');await wait(140);press('mkBB');await expect('B')
+ ok(!show(bar),'auto hide')
+ press('tuck');await wait(120);ok(show(h),'handle in wide view')
+ gesture(-70,0);gesture(-70,0);await expect('K')
+ gesture(70,0);await expect('J')
+ gesture(0,45);await expect('U')
+ gesture(0,0);await expect('U')
+ pointer('down');await wait(630);pointer('up');await expect('B')
+ pointer('down');pointer('cancel');pointer('up');gesture(0,-45)
+ pointer('down');pointer('down',360,12,h,2);pointer('up');pointer('up',360,12,h,2)
+ pointer('down',400,330,el('surface'));pointer('move',400,600,el('surface'));pointer('up',400,600,el('surface'))
+ await wait(330);ok(!output.length,'cancel and multi and surface ignored')
+ press('reveal');press('alignOpen');await wait(80);gesture(-70,0);await wait(270)
+ ok(!show(h)&&!output.length,'modal blocks gesture')
+ log('DONE')
+})().catch(e=>log('FAIL '+e+' '+e.stack))
+</script>

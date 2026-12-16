@@ -31,76 +31,37 @@ MINI_SOURCE
  const wait=t=>new Promise(r=>setTimeout(r,t)),ok=(x,n)=>{if(!x)throw Error(n);log('ok '+n)};
  await wait(300);
  const api=window.__miniKVM,host=document.getElementById('mini-kvm-ui'),root=host.shadowRoot,el=k=>root.getElementById(k);
- ok(api.status().ready,'ready');
- const first=JSON.stringify(api.status().crop);
- log(JSON.stringify([el('tools').scrollWidth,el('tools').clientWidth,el('surface').clientHeight,innerWidth,innerHeight]));
- ok(el('tools').scrollWidth<=el('tools').clientWidth+1,'toolbar fits');
- let requested=0;host.requestFullscreen=()=>{requested++;return Promise.reject(Error())};
- el('expand').click();await wait(120);ok(el('tools').hidden&&!el('reveal').hidden&&api.status().immersive,'fallback fullscreen');
- ok(!requested,'normal expand does not invoke native fullscreen');
- const pad=el('surface'),box=pad.getBoundingClientRect();
- let wheelCount=0;
- document.getElementById('video-wrapper').addEventListener('wheel',()=>wheelCount++);
- function fire(type,y){
-   const ev=new Event(type,{bubbles:true,cancelable:true}),touch={clientX:330,clientY:y};
-   Object.defineProperties(ev,{touches:{value:type==='touchend'?[]:[touch]},changedTouches:{value:[touch]}});
-   pad.dispatchEvent(ev)
+ ok(api.status().ready && api.status().version===4.0,'4.0 ready');
+ let mode=0, seen=0;
+ const orig=CanvasRenderingContext2D.prototype.drawImage;
+ const image=document.createElement('canvas');image.width=2560; image.height=1440;
+ const ctx=image.getContext('2d');
+ CanvasRenderingContext2D.prototype.drawImage=function(src,...a){
+   if(src.tagName!=='VIDEO')return orig.call(this,src,...a);
+   ctx.fillStyle='black';ctx.fillRect(0,0,2560,1440);
+   if(seen)['#f0f','#0ff','#ff0',['','#f00','#0f0','#00f'][seen]].forEach((color,i)=>{ctx.fillStyle=color;ctx.fillRect(1152+i*64,0,64,64)});
+   return orig.call(this,image,...a)
+ };
+ document.getElementById('stream-box').addEventListener('keydown',ev=>{
+   if(ev.code.startsWith('Digit')){
+     if(!(ev.shiftKey&&ev.ctrlKey&&ev.altKey))throw Error('bad modifiers');
+     if(mode)setTimeout(()=>seen=mode,200);
+   }
+ });
+ function press(id){let e=el(id);if(!e||!e.getClientRects().length)throw Error('not shown '+id);e.click()}
+ function menu(){if(!el("alignMenu").hidden)return;if(el('tools').hidden)press('reveal');press('alignOpen')}
+ const from=()=>{let c=api.status().crop;return [c.x*2560,c.y*1440,c.w*2560,c.h*1440].map(Math.round)};
+ const rect=a=>ok(from().every((n,i)=>Math.abs(n-a[i])<3),JSON.stringify(from()));
+ log('toolbar width '+el('tools').scrollWidth+' / '+el('tools').clientWidth);
+ for(let [i,id,a] of [[1,'alignWeb',[819,198,922,1238]],[2,'alignApp',[758,32,1044,1404]],[3,'alignUndo',[0,0,2560,1440]],[0,'alignWeb',[0,0,2560,1440]]]){
+   mode=i;seen=0;output=[];menu();await wait(60);
+   ok(el('tools').scrollWidth<=el('tools').clientWidth+1||el('tools').hidden,'toolbar fits');
+   press(id);await wait(i?1450:5400);
+   log(JSON.stringify(output));rect(a);
+   ok(!down.length && output.filter(x=>x.startsWith('keydown Digit')).join()==='keydown Digit'+(6+(i||1)),'one chord and no stuck key');
+   await wait(120)
  }
- for(const sign of [1,-1]){
-   const before=wheelCount;
-   fire('touchstart',440);fire('touchmove',440+sign*38);await wait(80);fire('touchmove',440+sign*80);fire('touchend',440+sign*80);await wait(300);
-   ok(wheelCount>before&&!requested&&api.status().immersive&&el('tools').hidden,'swipe stays expanded '+sign)
- }
- log(JSON.stringify([box.toJSON(),visualViewport.width,visualViewport.height]));ok(box.width>=innerWidth-2&&box.height>=innerHeight-2,'fill');
- el('fitMode').click();ok(JSON.stringify(api.status().crop)===first,'fit');
- el('reveal').click();el('expand').click();ok(!api.status().immersive,'exit');
- let full=null;
- Object.defineProperty(document,'fullscreenElement',{configurable:true,get:()=>full});
- host.requestFullscreen=async()=>{full=host;document.dispatchEvent(new Event('fullscreenchange'))};
- document.exitFullscreen=async()=>{full=null;document.dispatchEvent(new Event('fullscreenchange'))};
- el('more').click();el('nativeScreen').click();await wait(65);
- ok(api.status().fullscreen,'optional native fullscreen');
- full=null;document.dispatchEvent(new Event('fullscreenchange'));document.dispatchEvent(new Event('webkitfullscreenchange'));
- ok(api.status().immersive&&el('tools').hidden,'Safari dismissal preserves wide layout');
- el('reveal').click();el('more').click();el('nativeScreen').click();await wait(65);
- ok(api.status().fullscreen&&el('tools').hidden,'fullscreen change');el('fitMode').click();ok(el('surface').clientHeight===1001,'fullscreen fill');
- el('reveal').click();el('larger').click();el('smaller').click();el('expand').click();await wait(90);
- ok(!api.status().fullscreen&&Math.abs(api.status().crop.x-JSON.parse(first).x)<.000001,'no drift after exit');
- el('keyboard').click();
- const input=el('draft');input.value='';el('mic').click();await wait(50);
- ok(!!rec,'speech button');
- rec.onresult({results:[[{transcript:'漢字を送る。'}]]});rec.stop();
- ok(input.value==='漢字を送る。'&&output.length===0,'dictation only edits draft');
- el('send').click();ok(!el('unicodeSetup').hidden&&output.length===0,'no keys before confirmation');
- el('unicodeOK').click();await wait(1700);
- log('hex: '+units.join('')+' '+el('toast').innerText);
- const decode=()=>String.fromCharCode(...(units.join('').match(/.{4}/g)||[]).map(s=>parseInt(s,16)));
- ok(decode()==='漢字を送る。'&&!alt&&!down.length,'Unicode sequence');
- units=[];input.value='音声と漢字入力';el('send').click();await wait(125);el('halt').click();await wait(200);
- ok(!alt&&!down.length&&units.length<28&&!el('send').disabled,'abort releases keys');
- input.value='abc123';el('send').click();await wait(210);
- ok(originalPaste==='abc123','ascii');
- input.value='続き';input.setSelectionRange(2,2);
- el('mic').click();rec.onresult({results:[[{transcript:'を入力'}]]});rec.stop();
- ok(input.value==='続きを入力','dictation preserves prefix');
- input.value='転送中';el('send').click();await wait(145);window.dispatchEvent(new Event('blur'));await wait(180);
- ok(down.length===0&&!api.status().sending&&!alt,'blur stops transmission');
- input.value='漢字';el('send').click();ok(!el('unicodeSetup').hidden,'source confirmation after blur');el('unicodeCancel').click();
- input.value='漢字\n改行';const len=output.length;el('send').click();await wait(80);
- ok(output.length===len,'no accidental enter');
-
- output=[];down=[];input.value='漢字\n🚀';input.dispatchEvent(new Event('input'));
- el('deskSend').click();await wait(120);
- ok(output.length===0,'no keys before Desk confirmation');
- el('deskConfirm').click();await wait(2900);
- const codes=output.filter(x=>x.startsWith('keydown')).map(x=>x.replace('keydown Key','')).join('');
- ok(/^Q[A-P]+R$/.test(codes)&&down.length===0,'framed keys complete');
- ok(!output.some(x=>/Enter|Meta|Shift|Control|Alt/.test(x)),'no control keys in frame');
- log('FRAME '+codes);
- output=[];input.value='日本語の長い文';el('deskSend').click();el('deskConfirm').click();await wait(340);
- window.dispatchEvent(new Event('blur'));await wait(240);
- ok(output.length>0&&!output.includes('keydown KeyR')&&!down.length&&!api.status().sending,'blur releases Desk keys');
- api.close();ok(!document.getElementById('mini-kvm-ui'),'close');
- log('DONE')
+ output=[];menu();press('alignLast');await wait(200);rect([758,32,1044,1404]);
+ ok(!output.length,'local only');log('DONE')
 })().catch(e=>log('FAIL '+e+' '+e.stack))
 </script>

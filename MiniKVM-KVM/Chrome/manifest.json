@@ -1,0 +1,70 @@
+{
+  "manifest_version": 3,
+  "name": "MiniKVM Tabs",
+  "version": "1.0.0",
+  "description": "iPad mini＋KVM越しに、明示指定した1つの通常Chrome窓のタブを切り替え・一覧・整形します。",
+  "minimum_chrome_version": "120",
+  "icons": {
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_title": "MiniKVM Tabs",
+    "default_popup": "index.html"
+  },
+  "background": {
+    "service_worker": "service.js"
+  },
+  "permissions": [
+    "tabs",
+    "storage"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://claude.ai/*",
+        "https://chatgpt.com/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*",
+        "https://*.app.github.dev/*"
+      ],
+      "js": [
+        "focus.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "commands": {
+    "prev": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+J",
+        "mac": "MacCtrl+Shift+J"
+      },
+      "description": "専用窓で前のタブへ"
+    },
+    "next": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+K",
+        "mac": "MacCtrl+Shift+K"
+      },
+      "description": "専用窓で次のタブへ"
+    },
+    "list": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+U",
+        "mac": "MacCtrl+Shift+U"
+      },
+      "description": "専用窓のタブ一覧を開く／元のタブへ戻る"
+    },
+    "bb": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+B",
+        "mac": "MacCtrl+Shift+B"
+      },
+      "description": "bbに指定したタブへ／bb表示中は直前のタブへ"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'"
+  }
+}

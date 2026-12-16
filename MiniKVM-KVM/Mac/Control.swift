@@ -261,3 +261,121 @@ final class DesktopControl {
         source = nil
     }
 }
+
+// MARK: iPad配置
+
+extension DesktopControl {
+    private static let padChromeIDs: Set<String> = [
+        "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary", "com.google.Chrome.dev",
+    ]
+    private static let padScreen = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+    private static let padTolerance: CGFloat = 2
+
+    static func padTarget(_ command: Int) -> CGRect? {
+        switch command {
+        case 1: return CGRect(x: 819, y: 32, width: 922, height: 1404)
+        case 2: return CGRect(x: 758, y: 32, width: 1044, height: 1404)
+        default: return nil
+        }
+    }
+
+    static func padEdgesMatch(_ actual: CGRect, _ target: CGRect) -> Bool {
+        abs(actual.minX - target.minX) <= padTolerance
+            && abs(actual.minY - target.minY) <= padTolerance
+            && abs(actual.maxX - target.maxX) <= padTolerance
+            && abs(actual.maxY - target.maxY) <= padTolerance
+    }
+
+    static func padVisibleAX(frame f: CGRect, visible v: CGRect) -> CGRect {
+        CGRect(x: v.minX, y: f.maxY - v.maxY, width: v.width, height: v.height)
+    }
+
+    func arrangePad(_ command: Int) -> (Bool, String) {
+        guard command == 3 || DesktopControl.padTarget(command) != nil else { return (false, "不明な操作です。") }
+        let screens = NSScreen.screens
+        guard screens.count == 1, let screen = screens.first, screen.frame == DesktopControl.padScreen else {
+            return (false, "2560×1440ポイントの画面1枚のときだけ使えます。")
+        }
+        if command == 3, saved == nil { return (false, "戻す配置はありません。") }
+        guard AXIsProcessTrusted() else { return (false, axGuide) }
+        guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated else {
+            return (false, "前面のアプリが見つかりません。")
+        }
+        let pid = app.processIdentifier
+        let name = app.localizedName ?? "アプリ"
+        guard pid != getpid() else {
+            return (false, "MiniKVM Desk自身のウインドウは配置できません。対象のアプリを前面にしてから押してください。")
+        }
+        guard app.activationPolicy == .regular else { return (false, "\(name)は通常のアプリではないため配置できません。") }
+        let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appEl, 1.0)
+        guard let ref = attr(appEl, kAXFocusedWindowAttribute), CFGetTypeID(ref) == AXUIElementGetTypeID() else {
+            return (false, "\(name)の操作中のウインドウが見つかりません。")
+        }
+        let win = ref as! AXUIElement
+        AXUIElementSetMessagingTimeout(win, 1.0)
+        if command == 3 { return restorePad(win, pid, name) }
+        if command == 1, !DesktopControl.padChromeIDs.contains(app.bundleIdentifier ?? "") {
+            return (false, "Artifact配置はGoogle Chrome(Beta/Canary/Dev含む)の通常ウインドウだけに使えます。")
+        }
+        if let why = padReject(win, name) { return (false, why) }
+        guard let target = DesktopControl.padTarget(command) else { return (false, "不明な操作です。") }
+        let visible = DesktopControl.padVisibleAX(frame: screen.frame, visible: screen.visibleFrame)
+        guard visible.contains(target) else {
+            return (false, "Dockやメニューバーと重なり表示領域に収まらないため配置できません。")
+        }
+        guard let old = geometry(win) else { return (false, "\(name)のウインドウ位置を取得できません。") }
+        guard padSettable(win, kAXPositionAttribute), padSettable(win, kAXSizeAttribute) else {
+            return (false, "\(name)のウインドウは位置や大きさを変更できません。")
+        }
+        _ = place(win, target)
+        guard let now = geometry(win), DesktopControl.padEdgesMatch(now, target) else {
+            _ = place(win, old)
+            return (false, "\(name)のウインドウを指定の位置と大きさにできなかったため、元に戻しました。")
+        }
+        if let s = saved, s.pid == pid, CFEqual(s.win, win) {} else {
+            saved = Saved(win: win, pid: pid, rect: old)
+        }
+        ownWin = nil
+        return (true, command == 1
+            ? "\(name)のウインドウをArtifact表示用に配置しました。"
+            : "\(name)のウインドウをiPad表示用に配置しました。")
+    }
+
+    private func restorePad(_ win: AXUIElement, _ pid: pid_t, _ name: String) -> (Bool, String) {
+        guard let s = saved else { return (false, "戻す配置はありません。") }
+        guard s.pid == pid, CFEqual(s.win, win) else {
+            return (false, "配置したウインドウを前面にしてから押してください。")
+        }
+        if let why = padReject(win, name) { return (false, why) }
+        _ = place(win, s.rect)
+        guard let now = geometry(win), DesktopControl.padEdgesMatch(now, s.rect) else {
+            return (false, "\(name)のウインドウを元に戻せませんでした。もう一度押してください。")
+        }
+        saved = nil
+        return (true, "\(name)のウインドウを元の位置と大きさに戻しました。")
+    }
+
+    private func padReject(_ win: AXUIElement, _ name: String) -> String? {
+        guard attr(win, kAXRoleAttribute) as? String == kAXWindowRole,
+              attr(win, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole else {
+            return "\(name)の標準ウインドウではないため配置できません。"
+        }
+        if attr(win, kAXMinimizedAttribute) as? Bool == true { return "最小化されたウインドウは配置できません。" }
+        if attr(win, "AXFullScreen") as? Bool == true { return "フルスクリーンのウインドウは配置できません。" }
+        if attr(win, kAXModalAttribute) as? Bool == true { return "モーダルなウインドウは配置できません。" }
+        if let kids = attr(win, kAXChildrenAttribute) as? [AXUIElement],
+           kids.contains(where: {
+               AXUIElementSetMessagingTimeout($0, 1.0)
+               return attr($0, kAXRoleAttribute) as? String == kAXSheetRole
+           }) {
+            return "\(name)のシートやダイアログを閉じてから押してください。"
+        }
+        return nil
+    }
+
+    private func padSettable(_ w: AXUIElement, _ name: String) -> Bool {
+        var ok: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(w, name as CFString, &ok) == .success && ok.boolValue
+    }
+}

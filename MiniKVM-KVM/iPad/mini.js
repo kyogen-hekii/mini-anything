@@ -41,7 +41,7 @@ function start(){
  #surface{position:absolute;overflow:hidden;touch-action:none;cursor:default}
  video{position:absolute;display:block;max-width:none;max-height:none;object-fit:fill;pointer-events:none}
  #lens{position:absolute;left:6px;pointer-events:none;border-radius:13px;box-shadow:0 0 0 2px #65e8d4,0 7px 32px #000c;filter:brightness(1.25) contrast(1.06)}
- #surface video{filter:brightness(1.13) contrast(1.06)}
+ #surface video{filter:none}
  #shade{position:absolute;inset:0;z-index:10;display:grid;place-items:center;background:rgba(0,0,0,.96);color:#63696d;font-size:15px;width:100%;height:100%;border-radius:0}
  #read,#smaller,#larger{background:#243243;font-size:17px}#read[aria-pressed=true]{color:#72f2d9;background:#193936}
  @media(max-width:610px){#tools .brand{display:none}#tools{justify-content:space-around}}
@@ -59,7 +59,7 @@ function start(){
  .offline:before{background:#ff9566}
  button{min-width:44px;min-height:44px;justify-content:center;border:0;border-radius:10px;color:#dce6f0;background:transparent;font:600 14px -apple-system,sans-serif;padding:0 12px;touch-action:manipulation;cursor:pointer;white-space:nowrap}
  button:active{background:#3e5268}button:disabled{opacity:.4}#ok,#send{background:#62e0c5;color:#082b25}#keyboard,#edit{background:#233041}
- #ok,#cancel{margin-left:auto}#editbar{flex-wrap:wrap;justify-content:center}
+ #ok,#cancel{margin-left:auto}#editbar{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;overflow-y:hidden;min-width:0;max-width:100%}#editbar>*{flex:none;white-space:nowrap}
  #options{position:absolute;bottom:58px;right:10px;border:1px solid #3c4858;background:#192433;box-shadow:0 12px 40px #0008;border-radius:18px;padding:16px;width:300px;max-height:80%;overflow:auto;touch-action:pan-y}
  label{display:flex;align-items:center;justify-content:space-between;min-height:46px}input{accent-color:#55d9bf;touch-action:auto}
  p{color:#becadc;line-height:1.55;font-size:13px;margin:8px 0}
@@ -76,8 +76,8 @@ function start(){
  #unicodeSetup,#deskSetup{width:100%;padding:8px 12px;background:#213348;border-radius:10px}
  #unicodeSetup p,#deskSetup p{font-size:15px;margin:2px 0 7px;color:white}
  #unicodeOK,#deskConfirm,#deskSend{color:#082b25;background:#62e0c5}#deskSend{font-weight:700;min-width:64px}#deskPaste{min-width:48px}#entry.busy .row,#entry.busy #mic,#deskSetup:not([hidden])~#send{pointer-events:none;opacity:.45}
- #reveal,#fitMode{position:absolute;z-index:7;bottom:max(8px,env(safe-area-inset-bottom));background:#122131cd;border:1px solid #ffffff38;color:#fff}
- #reveal{right:8px}#fitMode{left:8px;font-size:13px}
+ #reveal{position:absolute;z-index:7;top:50%;right:max(2px,env(safe-area-inset-right));transform:translateY(-50%);width:44px;height:48px;min-width:0;padding:0;justify-content:center;border-radius:12px;background:#12213199;border:1px solid #ffffff38;color:#fff}
+ 
  #tools{flex-shrink:0}#tools button{padding:0 9px}main.wide .brand{display:none}main.wide #tools{justify-content:space-between}
  #nativeScreen{background:#284256;width:100%}
  #stage,#surface{overscroll-behavior:none}
@@ -87,16 +87,16 @@ function start(){
  @media(max-width:625px){#tools{overflow-x:auto;touch-action:pan-x}#tools button{padding:0 6px}}
  </style><main>
  <div id="stage"><div id="surface"><video muted playsinline autoplay></video><div id="frame" hidden><div id="fit"></div>${['nw','ne','sw','se'].map(k=>'<i data-h="'+k+'" style="left:'+(k[1]==='e'?100:0)+'%;top:'+(k[0]==='s'?100:0)+'%"></i>').join('')}</div><div id="focuspoint" hidden></div></div>
- ${b('reveal','','more','操作バーを表示')+b('fitMode','全体を収める')}
+ ${b('reveal','','more','操作バーを表示')}
  <canvas id="lens"  hidden></canvas><div id="hint" hidden>枠の中をドラッグして移動 ・ 四隅でサイズ変更</div></div>
  <div id="tools"><div class="brand">MiniKVM</div>${b('expand','','expand','全画面')+b('homePointer','','cross','ポインタを中央へ')+b('read','本文')+b('smaller','−','','縮小')+b('larger','＋','','拡大')+b('edit','範囲','crop')}${b('keyboard','文字入力','keyboard')}${b('more','','more','設定')+b('tuck','隠す')}</div>
- <div id="editbar" hidden>${b('half','左半分')+b('left','左側')+b('center','中央')+b('right','右側')+b('full','全体')+b('cancel','取消')+b('ok','ここに固定')}</div>
+ <div id="editbar" hidden>${b('pad','Pad')+b('half','左半分')+b('left','左側')+b('center','中央')+b('right','右側')+b('full','全体')+b('cancel','取消')+b('ok','ここに固定')}</div>
  <div id="entry" hidden>
  <div id="unicodeSetup" hidden><p>接続先Macで「Unicode Hex Input」を選び、入力先にカーソルを置いてください。別の入力ソースだと文字が化けます。</p><div class="row">${b('unicodeOK','選択済み・転送')+b('unicodeCancel','戻る')}</div></div>
  <div id="deskSetup" hidden><p>Macの映像でMiniKVM Deskが「受信待ち」で前面か確認してください。送出は約<span id="deskEst"></span>秒、その間に触れると誤入力になります。</p><div class="row">${b('deskConfirm','確認済み・送信')+b('deskCancel','戻る')}</div></div>
  <div class="row">${b('deskSend','Macへ')+b('deskPaste','⌘V','','Macへ⌘Vを送る')+b('ime','日 / 英')+b('space','空白')}${['Esc','Tab','←','→','↑','↓','⌫','Enter'].map((s,i)=>b('key'+i,s)).join('')}${b('copyText','コピー')+b('kbdclose','閉じる')}</div>
  ${b('mic','','mic','日本語の音声入力')}<textarea id="draft" rows="1" lang="ja" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="入力・音声入力して転送" aria-label="転送する文章"></textarea>${b('send','従来','send','従来方式で転送')}<button id="halt" hidden>停止</button></div>
- <aside id="options" hidden><label>スクロール速度<input type="range" id="speed" min="1" max="5"></label>
+ <aside id="options" hidden>${b('fitMode','全体を収める')}<label>スクロール速度<input type="range" id="speed" min="1" max="5"></label>
  <label>慣性スクロール<input type="checkbox" id="inertia" checked></label>
  <p>接続先での急加速を抑えるため、純正の Session Settings → Mouse → Scroll Rate は 1 で使用します。</p>
  <label>方向を反転<input type="checkbox" id="reverse"></label>
@@ -112,18 +112,18 @@ function start(){
  <button id="shade" hidden>タップで明るく戻す</button></main>`;
  document.body.append(host);
  const stage=$('#stage'),pad=$('#surface'),vid=$('video'),frame=$('#frame'),draft=$('#draft'),entry=$('#entry'),opts=$('#options');
- const key='miniKVM.view2.'+src.videoWidth+'x'+src.videoHeight;
+ const key='akapenPad.view1.'+src.videoWidth+'x'+src.videoHeight;
  const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
  const read=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
  const all={x:0,y:0,w:1,h:1};
- const preset={half:{x:0,y:0,w:.5,h:1},left:{x:.041,y:.018,w:.491,h:.981},right:{x:.533,y:0,w:.467,h:1},center:{x:.27,y:0,w:.46,h:1},full:all};
+ const preset={half:{x:0,y:0,w:.5,h:1},left:{x:.041,y:.018,w:.491,h:.981},right:{x:.533,y:0,w:.467,h:1},center:{x:.27,y:0,w:.46,h:1},full:all,pad:{x:768/2560,y:31/1440,w:1024/2560,h:1378/1440}};
  const valid=c=>c&&[c.x,c.y,c.w,c.h].every(Number.isFinite)&&c.x>=0&&c.y>=0&&c.w>.04&&c.h>.04&&c.x+c.w<=1.0001&&c.y+c.h<=1.0001;
  const saved=read(key),viewKey=key+'.reading3';
  // Fixed body bounds for the left Chrome window on this 2560x1440 desktop.
  const body={x:.168,y:.118,w:.358,h:.79};
- const initial=valid(saved)?saved:preset.left;
+ const initial=valid(saved)?saved:(src.videoWidth===2560&&src.videoHeight===1440?preset.pad:preset.half);
  const calibrated=src.videoWidth===2560&&src.videoHeight===1440;
- let previousCrop=initial,reading=calibrated&&(read(viewKey)??Object.keys(initial).every(k=>initial[k]===preset.left[k]));
+ let previousCrop=initial,reading=false;
  $('#read').hidden=!calibrated;
  const shade=$('#shade');
  function dim(value){cancel();opts.hidden=true;shade.hidden=!value;return !shade.hidden}
@@ -175,7 +175,7 @@ function start(){
    const active=isFull()||immersive;
    main.classList.toggle('wide',active);
    $('#reveal').hidden=!active||!!temp||writing||!$('#tools').hidden;
-   $('#fitMode').hidden=!active||!!temp||writing||!$('#tools').hidden;
+   $('#fitMode').hidden=!active;
    $('#fitMode').textContent=fill?'全体を収める':'画面を満たす';
    $('#tuck').hidden=!active;
    $('#nativeOption').hidden=isFull()||!(host.requestFullscreen||host.webkitRequestFullscreen);
@@ -233,7 +233,7 @@ function start(){
  }
  $('#tuck').onclick=()=>{cancel();$('#tools').hidden=true;opts.hidden=true;updateScreen()};
  $('#reveal').onclick=()=>{cancel();$('#tools').hidden=false;updateScreen()};
- $('#fitMode').onclick=()=>{cancel();fill=!fill;updateScreen();keepVisible()};
+ $('#fitMode').onclick=()=>{cancel();fill=!fill;opts.hidden=true;$('#tools').hidden=true;updateScreen();keepVisible()};
  function displayCrop(W,H,a){
    // Recompute from the saved frame each time to prevent drift across resizes.
    if(normalCrop){crop=normalCrop;normalCrop=null}
@@ -751,8 +751,354 @@ function start(){
    c.getContext('2d').drawImage(vid,crop.x*vid.videoWidth,crop.y*vid.videoHeight,crop.w*vid.videoWidth,crop.h*vid.videoHeight,0,0,c.width,c.height);
    return c.toDataURL('image/png')
  }
- window.__miniKVM={deskFrame,close,dim,rawFrame,project,status:()=>({version:3.7,sending,dictating:!!recognition,fullscreen:isFull(),immersive,voiceAvailable:!!Recognition&&window.isSecureContext,reading,dimmed:!shade.hidden,coasting:!!coast,ready:ready(),editing:!!temp,writing,crop:{...crop},stats:{...stats}})};
- vid.onloadedmetadata=layout;tools();refresh();
+ ;
+(()=>{
+ // Window alignment via MiniKVM Desk 1.2 global keys. Confirms the HDMI color marker before changing the crop.
+ const AW=2560,AH=1440,WAIT_MS=4500;
+ const goal={1:{x:819/AW,y:198/AH,w:922/AW,h:1238/AH},2:{x:758/AW,y:32/AH,w:1044/AW,h:1404/AH},3:all};
+ const digit={1:'Digit7',2:'Digit8',3:'Digit9'},title={1:'Artifact',2:'アプリ全体',3:'元に戻す'};
+ const marks=['101','011','110'],tail={1:'100',2:'010',3:'001'};
+ const sheet=document.createElement('style');
+ sheet.textContent=`
+ #alignOpen{font-size:12px;padding:0 8px;opacity:.9}
+ #alignOpen[hidden],#alignMenu[hidden]{display:none!important}
+ #alignMenu{position:fixed;inset:0;z-index:7;display:flex;align-items:flex-end;justify-content:center;padding:12px 12px max(12px,env(safe-area-inset-bottom));box-sizing:border-box;background:#000000a0}
+ #alignMenu .alCard{width:min(520px,100%);max-height:100%;overflow:auto;box-sizing:border-box;padding:16px;border-radius:18px;background:#141d2a;color:#fff;border:1px solid #2c3b4e;box-shadow:0 10px 30px #000a;font:15px/1.45 -apple-system,system-ui,sans-serif;text-align:left}
+ #alignMenu h2{margin:0 0 6px;font-size:18px}
+ #alignMenu p{margin:0 0 8px;color:#d6e0ec;white-space:normal}
+ #alignMenu .alSend{display:grid;gap:8px;margin:10px 0}
+ #alignMenu .alLocal{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 8px}
+ #alignMenu button{display:flex;align-items:center;justify-content:center;width:100%;min-height:52px;box-sizing:border-box;padding:8px 14px;border-radius:12px;border:1px solid #33465c;background:#1e2a3a;color:#fff;font:600 16px/1.3 -apple-system,system-ui,sans-serif}
+ #alignMenu .alSend button{flex-direction:column;align-items:flex-start;gap:2px;min-height:62px;background:#123a35;border-color:#2f7d6f}
+ #alignMenu small{font:400 12px/1.3 -apple-system,system-ui,sans-serif;color:#b9d8d1}
+ #alignMenu button:disabled{opacity:.4}
+ #alignMenu .alSub{margin:4px 0 6px;font-size:13px;color:#9fb0c4}
+ #alignState{min-height:1.4em;font-size:14px;color:#ffe3a3!important}
+ #alignState:empty{display:none}
+ #alignClose{background:#2a3442!important}
+ main.mkAlignWeb #reveal{top:9.6%!important;left:auto!important;right:22%!important;bottom:auto!important;transform:translateY(-50%)!important;width:44px!important;height:44px!important;min-width:0!important;min-height:0!important;padding:0!important;justify-content:center;border:0!important;border-radius:10px!important;box-shadow:none!important;background:#0b1118a0!important;opacity:.45}
+ main.mkAlignWeb #reveal:active{opacity:1}
+ main.mkAlignWeb #reveal svg{width:16px;height:16px}`;
+ root.append(sheet);
+ const opener=document.createElement('button');
+ opener.id='alignOpen';opener.type='button';opener.textContent='配置';opener.setAttribute('aria-label','ウィンドウ配置');opener.hidden=!calibrated;
+ $('#more').before(opener);
+ const menu=document.createElement('div');
+ menu.id='alignMenu';menu.hidden=true;menu.dataset.state='idle';
+ menu.setAttribute('role','dialog');menu.setAttribute('aria-modal','true');menu.setAttribute('aria-labelledby','alignTitle');
+ menu.innerHTML=`<div class="alCard"><h2 id="alignTitle">ウィンドウ配置</h2>
+ <p>Macで MiniKVM Desk 1.2 を起動し、配置を有効にしてから、対象の窓を手前に出してください。</p>
+ <p>Deskが起動していないと、ショートカットが手前のアプリに届きます。</p>
+ <div class="alSend"><button id="alignWeb" type="button">Artifact に合わせる<small>Chromeの通常ウィンドウ ・ 上部を除いて表示</small></button>
+ <button id="alignApp" type="button">アプリ全体に合わせる<small>正面の通常アプリのウィンドウ</small></button>
+ <button id="alignUndo" type="button">元に戻す<small>Macの配置を戻し、全体を表示</small></button></div>
+ <p class="alSub">iPadの表示だけ切り替え(Macには送りません)</p>
+ <div class="alLocal"><button id="alignAll" type="button">全体</button><button id="alignLast" type="button">前回の枠</button></div>
+ <p id="alignState" role="status" aria-live="polite"></p>
+ <button id="alignClose" type="button">閉じる</button></div>`;
+ main.append(menu);
+ let phase='',run=0,pen=null;
+ const lockIds=['alignWeb','alignApp','alignUndo','alignAll','alignLast'];
+ function say(text,state){$('#alignState').textContent=text;menu.dataset.state=state}
+ function sync(){
+   for(const id of lockIds)$('#'+id).disabled=!!phase;
+   const c=$('#alignClose');c.disabled=phase==='keys';c.textContent=phase==='wait'?'中止して全体を表示':'閉じる';
+ }
+ const grab=document.createElement('canvas');grab.width=256;grab.height=64;
+ // Majority vote over the central 32x32 of each 64x64 square, relative thresholds tolerate compression and limited range.
+ function sample(){
+   if(!ready()||vid.videoWidth!==AW||vid.videoHeight!==AH)return null;
+   try{
+     pen=pen||grab.getContext('2d',{willReadFrequently:true});
+     pen.drawImage(vid,1152,0,256,64,0,0,256,64);
+     const d=pen.getImageData(0,0,256,64).data,found=[];
+     for(let i=0;i<4;i++){
+       const tally={};let total=0,best=null;
+       for(let y=16;y<48;y+=2)for(let x=i*64+16;x<i*64+48;x+=2){
+         const p=(y*256+x)*4,c=[d[p],d[p+1],d[p+2]],hi=Math.max(...c),lo=Math.min(...c),span=hi-lo;total++;
+         if(hi<130||span<80)continue;
+         let k='';
+         for(const v of c){const t=(v-lo)/span;if(t>=.7)k+='1';else if(t<=.3)k+='0';else{k='';break}}
+         if(k)tally[k]=(tally[k]||0)+1;
+       }
+       for(const k in tally)if(tally[k]>=total*.7)best=k;
+       found.push(best);
+     }
+     return found;
+   }catch{return null}
+ }
+ const marked=s=>!!s&&marks.every((k,i)=>s[i]===k);
+ function blocked(){
+   if(closed||!ready())return '映像が準備できていません。接続を確認してください。';
+   if(vid.videoWidth!==AW||vid.videoHeight!==AH)return '2560×1440の映像でのみ使えます(現在 '+vid.videoWidth+'×'+vid.videoHeight+')。';
+   if(writing||temp)return '文字入力や範囲編集を閉じてから使ってください。';
+   if(sending||recognition||deskHeld?.length)return '転送・音声入力の最中は使えません。終わってから押してください。';
+   return '';
+ }
+ const pause=ms=>new Promise(r=>setTimeout(r,ms));
+ const live=id=>id===run&&!closed&&!document.hidden&&ready();
+ function fire(type,code,k,mods,location){
+   box.dispatchEvent(new KeyboardEvent(type,{code,key:k,location,ctrlKey:mods.c,altKey:mods.a,shiftKey:mods.s,metaKey:false,repeat:false,bubbles:true,cancelable:true}));
+ }
+ async function press(cmd,id){
+   const steps=[['ControlLeft','Control','c'],['AltLeft','Alt','a'],['ShiftLeft','Shift','s'],[digit[cmd],String(cmd+6),'']];
+   const mods={c:false,a:false,s:false},held=[];
+   try{
+     box.focus({preventScroll:true});
+     for(const step of steps){
+       if(!live(id))return false;
+       held.push(step);if(step[2])mods[step[2]]=true;
+       fire('keydown',step[0],step[1],mods,step[2]?1:0);
+       await pause(45);
+     }
+     return true;
+   }finally{
+     // Always release everything that was pressed, in reverse order.
+     while(held.length){
+       const [code,k,m]=held.pop();if(m)mods[m]=false;
+       try{fire('keyup',code,k,mods,m?1:0)}catch{}
+       if(held.length&&!document.hidden)await pause(30);
+     }
+   }
+ }
+ async function watch(cmd,id){
+   const end=performance.now()+WAIT_MS;let hits=0;
+   while(performance.now()<end){
+     await pause(110);
+     if(id!==run||closed)return null;
+     const s=sample();
+     hits=marked(s)&&s[3]===tail[cmd]?hits+1:0;
+     if(hits>=2)return true;
+   }
+   return false;
+ }
+ const same=(a,b)=>!!a&&!!b&&['x','y','w','h'].every(k=>Math.abs(a[k]-b[k])<1e-6);
+ function markWeb(){if(!closed)main.classList.toggle('mkAlignWeb',!temp&&same(normalCrop||crop,goal[1]))}
+ function apply(c,save,wide){
+   if(closed)return;
+   cancel();restoreCrop();reading=false;crop={...c};
+   if(save){previousCrop={...c};store(key,crop);store(viewKey,false)}
+   fill=false;syncView();
+   if(wide&&!(isFull()||immersive))wideView(true);
+   else{if(wide){$('#tools').hidden=true;opts.hidden=true}updateScreen()}
+   layout();keepVisible();markWeb();
+ }
+ function fallback(text,state){apply(all,false,false);say(text,state)}
+ function hide(){
+   if(phase==='keys')return;
+   if(phase==='wait'){run++;phase='';sync();apply(all,false,false);menu.dataset.state='aborted';toast('確認を中止しました。全体を表示しています')}
+   menu.hidden=true;
+ }
+ async function send(cmd){
+   if(phase||closed)return;
+   const why=blocked();if(why){say(why,'refused');return}
+   cancel();
+   const before=sample();
+   if(!before){say('映像の色を読み取れないため送信しませんでした。','refused');return}
+   if(marked(before)){say('Mac上端に前回の4色表示が残っています。消えてからもう一度押してください。','refused');return}
+   const id=++run;phase='keys';sync();say(title[cmd]+' をMacへ送信中…画面に触れずにお待ちください','sending');
+   let sent=false;
+   try{sent=await press(cmd,id)}catch{}
+   if(closed)return;
+   if(!sent){phase='';sync();fallback('送信を中断しました(映像の切断や画面の切り替え)。キーは離してあります。全体を一時表示しています。','aborted');return}
+   phase='wait';sync();say('Macの4色表示を確認しています…','waiting');
+   const ok=await watch(cmd,id);
+   if(ok===null||closed)return;
+   phase='';sync();
+   if(!ok){fallback('確認表示が見つかりませんでした。Desk 1.2 の起動と正面ウィンドウを確認し、もう一度押してください(自動では再送しません)。全体を一時表示中で、保存した枠はそのままです。','timeout');return}
+   apply(goal[cmd],cmd!==3,cmd!==3);hide();menu.dataset.state='done'+cmd;
+   toast(cmd===3?'元に戻しました ・ 全体を表示(保存した枠はそのまま)':title[cmd]+' に合わせて枠を保存しました');
+ }
+ opener.onclick=()=>{
+   if(closed||temp||writing||phase)return;
+   cancel();opts.hidden=true;sync();say('','idle');menu.hidden=false;
+ };
+ $('#alignWeb').onclick=()=>send(1);
+ $('#alignApp').onclick=()=>send(2);
+ $('#alignUndo').onclick=()=>send(3);
+ $('#alignAll').onclick=()=>{
+   if(phase)return;
+   apply(all,false,false);hide();menu.dataset.state='local';toast('全体を表示しています(保存した枠はそのまま)');
+ };
+ $('#alignLast').onclick=()=>{
+   if(phase)return;
+   const s=read(key),c=valid(s)?s:previousCrop;
+   if(!valid(c)){say('前回の枠がありません。','refused');return}
+   apply(c,false,same(c,goal[1])||same(c,goal[2]));hide();menu.dataset.state='local';toast('前回の枠を表示しています');
+ };
+ $('#alignClose').onclick=hide;
+ menu.addEventListener('click',e=>{if(e.target===menu&&!phase)hide()});
+ root.addEventListener('click',()=>setTimeout(markWeb),true);
+ pad.addEventListener('touchend',()=>setTimeout(markWeb),{passive:true});
+ sync();markWeb();
+})();
+
+ ;
+(()=>{try{
+ const tbar=$('#tools'),more=$('#more');
+ if(!tbar||!more||!opts||!box||!stage)return;
+ const K='miniKVM.tabs.enabled',codes={prev:['KeyJ','J','前のタブ'],next:['KeyK','K','次のタブ'],list:['KeyU','U','タブ一覧'],bb:['KeyB','B','bb']};
+ let on=read(K)===true,barOpen=false,firing=false,lastAt=0,gest=null;
+ const css=document.createElement('style');
+ css.textContent=`#mkTabs{position:absolute;z-index:9;display:flex;flex-wrap:wrap;align-items:center;gap:6px;box-sizing:border-box;padding:5px;background:#121922f2;border:1px solid #283646;border-radius:12px;box-shadow:0 6px 18px #0009;transform:translateY(-100%);color:#fff;font:13px/1.4 -apple-system,system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+ #mkTabs p{margin:0 4px;flex:1 1 220px;color:#fff}
+ #mkTabs button{display:flex;align-items:center;justify-content:center;gap:0;box-sizing:border-box;min-width:46px;height:36px;margin:0;padding:0 11px;border:1px solid #ffffff26;border-radius:9px;background:#1e2b3a;color:#fff;font:600 14px -apple-system,system-ui,sans-serif;white-space:nowrap}
+ #mkTabs #mkEnable{background:#62e0c5;color:#082b25;border:0}
+ #mkTabs.on #mkEnable{background:none;color:#9fb0c2;font-weight:500;min-width:0;padding:0 7px}
+ #mkTabs.busy button{opacity:.45;pointer-events:none}
+ #mkHandle{position:absolute;z-index:7;width:240px;height:24px;margin-top:max(4px,env(safe-area-inset-top));transform:translateX(-50%);display:flex;align-items:center;justify-content:center;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+ #mkHandle:before{content:"";width:46px;height:5px;border-radius:3px;background:#ffffff59;box-shadow:0 0 0 1px #0000004d;transition:width .15s,background .15s}
+ #mkHandle.mkHot:before{width:72px;background:#5fe3c6}
+ #mkShield{position:absolute;inset:0;z-index:99;touch-action:none}
+ #mkTabs[hidden],#mkTabs [hidden],#mkHandle[hidden],#mkShield[hidden]{display:none!important}`;
+ const bar=document.createElement('div');
+ bar.id='mkTabs';bar.hidden=true;bar.setAttribute('role','toolbar');bar.setAttribute('aria-label','タブ操作');
+ bar.innerHTML='<p id="mkGuide">接続先Macに MiniKVM Tabs 拡張を導入し、Chromeの専用窓を指定してから有効にしてください。Control+Shift+J/K/U/B は手前のアプリに届くため、Chrome以外が前面だと誤操作になります。</p>'
+  +[['mkPrev','← 前','前のタブ'],['mkNext','次 →','次のタブ'],['mkList','一覧','タブ一覧を開く・戻る'],['mkBB','bb','bbのタブへ']].map(([id,t,l])=>'<button id="'+id+'" type="button" aria-label="'+l+'">'+t+'</button>').join('')
+  +'<button id="mkEnable" type="button"></button>';
+ const handle=document.createElement('div');
+ handle.id='mkHandle';handle.hidden=true;handle.setAttribute('role','button');
+ handle.setAttribute('aria-label','タブ操作つまみ: タップか下へで一覧、左右で前後、長押しでbb');
+ const shield=document.createElement('div');shield.id='mkShield';shield.hidden=true;
+ root.append(css,bar,handle,shield);
+ const wait=ms=>new Promise(r=>setTimeout(r,ms));
+ const am=()=>$('#alignMenu');
+ function dimmed(){try{return !!shade&&!shade.hidden}catch{return false}}
+ function reason(){
+  if(!on)return 'タブ操作が有効になっていません';
+  if(closed||document.hidden||!host.isConnected)return '表示中のみ使えます';
+  try{
+   if(!ready())return '映像が準備できていません。接続を確認してください';
+   const h=$('#halt');
+   if(sending||deskHeld?.length||(h&&!h.hidden))return '転送中は使えません';
+   if(writing||!entry.hidden)return '文字入力を閉じてから使ってください';
+   if(temp)return '範囲編集を閉じてから使ってください';
+   if(recognition)return '音声入力中は使えません';
+   const m=am();if(m&&!m.hidden)return '配置メニューを閉じてから使ってください';
+   if(dimmed())return '減光を解除してから使ってください';
+  }catch{return '状態を確認できません'}
+  return '';
+ }
+ async function press([code,k]){
+  const mods={c:false,s:false},held=[],alive=()=>!closed&&!document.hidden&&host.isConnected&&ready();
+  const fire=(type,[c,key,m,loc])=>box.dispatchEvent(new KeyboardEvent(type,{code:c,key,location:loc,ctrlKey:mods.c,shiftKey:mods.s,altKey:false,metaKey:false,repeat:false,bubbles:true,cancelable:true}));
+  try{
+   box.focus({preventScroll:true});
+   for(const st of [['ControlLeft','Control','c',1],['ShiftLeft','Shift','s',1],[code,k,'',0]]){
+    if(!alive())return false;
+    held.push(st);if(st[2])mods[st[2]]=true;
+    fire('keydown',st);
+    await wait(st[2]?35:60);
+   }
+   return true;
+  }finally{
+   // Release everything pressed, in reverse order, even on abort.
+   while(held.length){
+    const st=held.pop();if(st[2])mods[st[2]]=false;
+    try{fire('keyup',st)}catch{}
+    if(held.length&&!document.hidden&&!closed)await wait(25);
+   }
+  }
+ }
+ async function run(cmd){
+  if(firing||performance.now()-lastAt<450)return;
+  let why=reason();
+  if(!why){try{cancel()}catch{}try{if(down||coast)why='ポインタ操作やスクロールが止まってから使ってください'}catch{why='状態を確認できません'}}
+  if(why){toast(why);return}
+  firing=true;shield.hidden=false;bar.classList.add('busy');
+  let ok=false;
+  try{ok=await press(codes[cmd])}catch{}finally{firing=false;lastAt=performance.now();shield.hidden=true;bar.classList.remove('busy')}
+  if(closed)return;
+  if(barOpen){barOpen=false;opts.hidden=true}
+  sync();
+  toast(ok?'送信: '+codes[cmd][2]+' (Control+Shift+'+codes[cmd][1]+')':'中断しました(キーは解放済み)');
+ }
+ function render(){
+  bar.classList.toggle('on',on);$('#mkGuide').hidden=on;
+  for(const id of ['mkPrev','mkNext','mkList','mkBB'])$('#'+id).hidden=!on;
+  const en=$('#mkEnable');
+  en.textContent=on?'無効化':'導入済み・有効にする';
+  en.setAttribute('aria-label',on?'タブ操作を無効にする':'拡張の導入を確認してタブ操作を有効にする');
+ }
+ function place(){
+  const hr=host.getBoundingClientRect(),tr=tbar.getBoundingClientRect();
+  if(!tr.width){bar.hidden=true;return}
+  const left=Math.max(8,tr.left-hr.left+8);
+  bar.style.left=left+'px';bar.style.maxWidth=Math.max(160,hr.width-left-8)+'px';
+  let top=tr.top-hr.top-6;bar.style.top=top+'px';
+  if(!opts.hidden){
+   const o=opts.getBoundingClientRect(),b=bar.getBoundingClientRect();
+   if(o.width&&b.left<o.right&&b.right>o.left&&b.top<o.bottom&&b.bottom>o.top)top=o.top-hr.top-6;
+  }
+  bar.style.top=Math.max(bar.offsetHeight+4,top)+'px';
+ }
+ function placeHandle(){
+  const hr=host.getBoundingClientRect(),sr=stage.getBoundingClientRect();
+  if(!sr.width){handle.hidden=true;return}
+  handle.style.left=(sr.left-hr.left+sr.width/2)+'px';handle.style.top=(sr.top-hr.top)+'px';
+ }
+ function abort(){
+  if(gest){clearTimeout(gest.timer);try{handle.releasePointerCapture(gest.id)}catch{}gest=null}
+  handle.classList.remove('mkHot');
+ }
+ function sync(){
+  if(closed||!host.isConnected){teardown();return}
+  let calm=false,show=false;
+  try{
+   const m=am();
+   calm=!temp&&!writing&&!(m&&!m.hidden)&&!document.hidden&&!dimmed();
+   show=on&&calm&&main.classList.contains('wide')&&ready();
+  }catch{}
+  if(barOpen&&(opts.hidden||tbar.hidden||!calm))barOpen=false;
+  bar.hidden=!barOpen;bar.classList.toggle('busy',firing);
+  if(barOpen)place();
+  if(!show)abort();
+  handle.hidden=!show;
+  if(show)placeHandle();
+ }
+ // Gestures are confined to the handle; the video surface is never touched.
+ for(const n of ['touchstart','touchmove','touchend','touchcancel'])handle.addEventListener(n,e=>{
+  e.stopPropagation();if(e.cancelable)e.preventDefault();
+  if(e.touches.length>1||n==='touchcancel')abort();
+ },{passive:false});
+ handle.addEventListener('pointerdown',e=>{
+  e.stopPropagation();abort();
+  if(!e.isPrimary||e.button>0)return;
+  const g={id:e.pointerId,x:e.clientX,y:e.clientY,t:performance.now(),moved:false,done:false};
+  g.timer=setTimeout(()=>{if(gest===g&&!g.moved){g.done=true;run('bb')}},600);
+  gest=g;handle.classList.add('mkHot');
+  try{handle.setPointerCapture(e.pointerId)}catch{}
+ });
+ handle.addEventListener('pointermove',e=>{
+  e.stopPropagation();const g=gest;
+  if(g&&e.pointerId===g.id&&!g.moved&&Math.hypot(e.clientX-g.x,e.clientY-g.y)>10){g.moved=true;clearTimeout(g.timer)}
+ });
+ handle.addEventListener('pointerup',e=>{
+  e.stopPropagation();const g=gest;
+  if(!g||e.pointerId!==g.id)return;
+  abort();if(g.done)return;
+  const dx=e.clientX-g.x,dy=e.clientY-g.y,ax=Math.abs(dx),ay=Math.abs(dy),dt=performance.now()-g.t;
+  const cmd=!g.moved?(dt<500?'list':''):dt>1500?'':ax>=36&&ax>ay*1.4?(dx<0?'next':'prev'):dy>=30&&dy>ax*1.4?'list':'';
+  if(cmd)run(cmd);
+ });
+ for(const n of ['pointercancel','lostpointercapture'])handle.addEventListener(n,e=>{e.stopPropagation();if(gest&&e.pointerId===gest.id)abort()});
+ handle.oncontextmenu=e=>e.preventDefault();
+ root.addEventListener('pointerdown',e=>{if(gest&&e.pointerId!==gest.id)abort()},true);
+ for(const [id,cmd] of [['mkPrev','prev'],['mkNext','next'],['mkList','list'],['mkBB','bb']])$('#'+id).addEventListener('click',()=>run(cmd));
+ $('#mkEnable').addEventListener('click',()=>{
+  on=!on;store(K,on);render();sync();
+  toast(on?'タブ操作を有効にしました。全画面では上端中央のつまみ: タップ/下へ=一覧・左右=前後・長押し=bb':'タブ操作を無効にしました');
+ });
+ more.addEventListener('click',()=>setTimeout(()=>{barOpen=!closed&&!opts.hidden;sync()}));
+ const mo=new MutationObserver(()=>sync());
+ for(const el of [main,tbar,opts,entry,am()])if(el)mo.observe(el,{attributes:true,attributeFilter:['class','hidden']});
+ const tick=setInterval(sync,500);
+ function teardown(){clearInterval(tick);mo.disconnect();abort();shield.hidden=true}
+ render();sync();
+}catch{}})();
+
+ window.__miniKVM={deskFrame,close,dim,rawFrame,project,status:()=>({version:4.0,sending,dictating:!!recognition,fullscreen:isFull(),immersive,voiceAvailable:!!Recognition&&window.isSecureContext,reading,dimmed:!shade.hidden,coasting:!!coast,ready:ready(),editing:!!temp,writing,crop:{...crop},stats:{...stats}})};
+ vid.onloadedmetadata=layout;tools();refresh();wideView(true);
 }
 start();return window.__miniKVM?'MiniKVM active':'Waiting for GLKVM video';
 })()

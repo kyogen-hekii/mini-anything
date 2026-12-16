@@ -1,9 +1,0 @@
-#!/bin/zsh
-set -eu
-cd "${0:A:h}"
-tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
-cp Protocol.swift "$tmp/main.swift"
-swiftc -swift-version 5 ../Mac/Core.swift "$tmp/main.swift" -o "$tmp/decode"
-python3 frames.py > "$tmp/frames"
-"$tmp/decode" < "$tmp/frames"

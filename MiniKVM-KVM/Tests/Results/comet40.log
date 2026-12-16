@@ -1,4 +1,0 @@
-sample 0 {"ms":656,"ticks":[81,213,324,458,591],"frames":77,"changes":[[181,378],[314,374],[414,687],[531,688],[664,718]],"stats":{"coasts":0,"brakes":0,"touches":18,"clicks":7,"wheel":45,"drag":0,"keys":0,"transfers":2,"intervalMs":129}}
-sample 1 {"ms":685,"ticks":[84,201,319,451,585],"frames":74,"changes":[[175,405],[275,640],[408,698],[542,685],[658,691],[792,679]],"stats":{"coasts":0,"brakes":0,"touches":19,"clicks":7,"wheel":51,"drag":0,"keys":0,"transfers":2,"intervalMs":129}}
-sample 2 {"ms":690,"ticks":[89,197,323,455,590],"frames":78,"changes":[[180,364],[297,567],[413,614],[547,597]],"stats":{"coasts":0,"brakes":0,"touches":20,"clicks":7,"wheel":57,"drag":0,"keys":0,"transfers":2,"intervalMs":129}}
-sample 3 {"ms":652,"ticks":[76,211,319,454,587],"frames":78,"changes":[[177,336],[294,337],[411,615],[527,635],[661,658]],"stats":{"coasts":0,"brakes":0,"touches":21,"clicks":7,"wheel":62,"drag":0,"keys":0,"transfers":2,"intervalMs":132}}

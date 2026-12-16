@@ -4,9 +4,9 @@
 
 iPad miniからKVM経由でMacの承認画面を読み、項目ごとに判断できます。[Macアプリとデモ](Akapen-Pad/)と[Claude Code用スキル](Akapen-Pad/akapen-pad/)を収録しています。
 
-## MiniKVM Desk
+## MiniKVM 4.0
 
-Macアプリとソースは **1.1** です。Desk内の縦ホイール平滑化を改善しました。
+[MiniKVM Desk 1.2](MiniKVM-KVM/Mac/) でMacのウィンドウを配置し、Chrome拡張 [MiniKVM Tabs 1.0](MiniKVM-KVM/Chrome/) で専用ウィンドウのタブを切り替えられます。
 
 iPadからComet Pro経由でMacを操作するためのアプリです。[導入と操作手順](MiniKVM-KVM/はじめに.md)をご覧ください。
 

@@ -13,6 +13,9 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let win = MKReceiveWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 880), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     let runner = ClaudeRunner()
     let control = DesktopControl()
+    let pad = PadKeys()  // MiniKVM Desk 1.2 iPad配置
+    var padOn = false, padBusy = false
+    let padInfo = NSTextField(wrappingLabelWithString: "")
     var dec = FrameDecoder()
     var rx = false, rxKeys = 0, rxStart = 0.0, rxLast = 0.0
     var rxTimer: Timer?
@@ -36,6 +39,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     lazy var sendBtn: NSButton = b("Claudeへ送信", #selector(send))
     lazy var stopBtn: NSButton = b("停止", #selector(stopClaude))
     lazy var smoothBox: NSButton = NSButton(checkboxWithTitle: "縦ホイール平滑化", target: self, action: #selector(smoothChanged))
+    lazy var padBox: NSButton = NSButton(checkboxWithTitle: "iPad配置ホットキーを有効（⌃⌥⇧7/8/9）", target: self, action: #selector(padChanged))
 
     func b(_ t: String, _ s: Selector) -> NSButton { let x = NSButton(title: t, target: self, action: s); x.controlSize = .large; return x }
     func label(_ s: String) -> NSTextField { let l = NSTextField(labelWithString: s); l.font = .boldSystemFont(ofSize: 14); return l }
@@ -51,6 +55,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         resp.isEditable = false
         applyFont()
         status.font = .systemFont(ofSize: 14)
+        padInfo.font = .systemFont(ofSize: 13)
         wheelInfo.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); wheelInfo.textColor = .secondaryLabelColor
         wheelInfo.lineBreakMode = .byTruncatingTail; wheelInfo.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         control.onWheelInfo = { [weak self] s in DispatchQueue.main.async { guard let self, !self.localOn else { return }; self.wheelInfo.stringValue = s } }
@@ -67,19 +72,21 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             row([label("対象アプリ"), appPop, b("一覧更新", #selector(refreshApps))]),
             row([b("左半分に配置", #selector(fit)), b("元に戻す", #selector(restore))]),
             row([smoothBox, pxPop, wheelInfo]),
+            row([padBox]), padInfo,
             status])
         st.orientation = .vertical; st.alignment = .leading; st.distribution = .fill; st.spacing = 8
         st.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         win.contentView = st
-        for v in [draftSV, respSV, status] as [NSView] { v.widthAnchor.constraint(equalTo: st.widthAnchor, constant: -24).isActive = true }
+        for v in [draftSV, respSV, status, padInfo] as [NSView] { v.widthAnchor.constraint(equalTo: st.widthAnchor, constant: -24).isActive = true }
         for v in [draftSV, respSV] { v.setContentHuggingPriority(.init(1), for: .vertical) }
         draftSV.heightAnchor.constraint(equalTo: respSV.heightAnchor, multiplier: 0.45).isActive = true
         respSV.heightAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
-        win.title = "MiniKVM Desk 1.1"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
+        win.title = "MiniKVM Desk 1.2"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
         win.minSize = NSSize(width: 420, height: 720)
         if let v = NSScreen.main?.visibleFrame { win.setContentSize(NSSize(width: 520, height: min(880, v.height - 60))) }
         win.intercept = { [weak self] e in self?.handle(e) ?? false }
         updateButtons()
+        padBox.state = .on; startPad()
         if NSScreen.screens.count == 1 { placeLeft() } else { win.center() }; win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -126,6 +133,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func handle(_ e: NSEvent) -> Bool {
         if e.type == .scrollWheel { return wheel(e) }
         if e.type == .flagsChanged { dropLocal() }
+        if !rx, padOn, e.type == .keyDown, Self.isPadKey(e) { return true }  // ホットキーの文字を入力欄へ渡さない
         guard rx else { return false }
         switch e.type {
         case .keyUp: return true
@@ -264,9 +272,48 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func dropLocal() { smoother.reset(); wheelTimer?.invalidate(); wheelTimer = nil; wheelSV = nil }
     func showLocal() { if localOn || !smoothOn { wheelInfo.stringValue = "内蔵 \(wSent)/\(wDrawn)" } }
 
+    // iPad配置（1.2）: ⌃⌥⇧7/8/9 → 1=Artifact, 2=アプリ全体, 3=元に戻す。Deskを隠しても有効
+    static let padNames = [1: "Artifact", 2: "アプリ全体", 3: "元に戻す"]
+    static func isPadKey(_ e: NSEvent) -> Bool {
+        [25, 26, 28].contains(e.keyCode) && e.modifierFlags.intersection([.command, .control, .option, .shift]) == [.control, .option, .shift]
+    }
+    func showPad(_ m: String, ok: Bool) {
+        padInfo.stringValue = m; padInfo.textColor = ok ? NSColor.labelColor : NSColor.systemRed; say(m)
+    }
+    func startPad() {
+        if padOn { pad.stop(); padOn = false }
+        let ok = pad.start { [weak self] c in
+            guard let self else { return (false, "MiniKVM Deskが終了しています") }
+            if Thread.isMainThread { return self.padRun(c) }
+            return DispatchQueue.main.sync { self.padRun(c) }
+        }
+        if !ok { pad.stop() }
+        padOn = ok; padBox.state = ok ? .on : .off
+        if ok { showPad("MiniKVM Desk 1.2: iPad配置が使用可能です（⌃⌥⇧7=Artifact / 8=アプリ全体 / 9=元に戻す）。Deskを隠しても有効です", ok: true) }
+        else { showPad("エラー: iPad配置ホットキー（⌃⌥⇧7/8/9）を登録できませんでした。他のアプリとの重複を確認し、チェックを入れ直して再試行してください", ok: false) }
+    }
+    func stopPad(_ m: String) { if padOn { pad.stop() }; padOn = false; padBox.state = .off; showPad(m, ok: true) }
+    @objc func padChanged() {
+        if padBox.state == .on { startPad() } else { stopPad("iPad配置ホットキーを無効にしました。チェックを入れると再度有効になります") }
+    }
+    func padRun(_ c: Int) -> (Bool, String) {
+        let name = Self.padNames[c] ?? "不明"
+        let r: (Bool, String)
+        if !padOn { r = (false, "iPad配置ホットキーは無効です") }
+        else if Self.padNames[c] == nil { r = (false, "不明なコマンドです") }
+        else if rx { r = (false, "受信中のため拒否しました") }
+        else if running { r = (false, "Claude実行中のため拒否しました") }
+        else if padBusy { r = (false, "iPad配置の実行中のため拒否しました") }
+        else { padBusy = true; r = control.arrangePad(c); padBusy = false }
+        let detail = r.1.isEmpty ? (r.0 ? "完了" : "失敗しました") : r.1
+        say((r.0 ? "iPad配置 " : "iPad配置エラー ") + "\(c)（\(name)）: \(detail)")
+        return r
+    }
+
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { win.makeKeyAndOrderFront(nil); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ n: Notification) {
+        if padOn { pad.stop(); padOn = false }
         if rx { endRx("終了") }
         runner.stop()
         dropLocal(); localOn = false
