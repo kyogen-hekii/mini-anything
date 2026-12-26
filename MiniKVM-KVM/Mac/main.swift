@@ -13,8 +13,13 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let win = MKReceiveWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 880), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     let runner = ClaudeRunner()
     let control = DesktopControl()
-    let pad = PadKeys()  // MiniKVM Desk 1.2 iPad配置
+    let pad = PadKeys()  // iPad配置（⌃⌥⇧7/8/9）
     var padOn = false, padBusy = false
+    let wsKeys = PadKeys(.workspace)  // ワークスペース（⌃⌥⇧0〜6/J/K/U、任意）
+    lazy var workspace = WorkspaceEngine(WorkspaceDesktop(control))
+    var wsOn = false
+    let wsInfo = NSTextField(wrappingLabelWithString: "")
+    var wsDetail: [NSView] = []
     let padInfo = NSTextField(wrappingLabelWithString: "")
     var dec = FrameDecoder()
     var rx = false, rxKeys = 0, rxStart = 0.0, rxLast = 0.0
@@ -40,6 +45,8 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     lazy var stopBtn: NSButton = b("停止", #selector(stopClaude))
     lazy var smoothBox: NSButton = NSButton(checkboxWithTitle: "縦ホイール平滑化", target: self, action: #selector(smoothChanged))
     lazy var padBox: NSButton = NSButton(checkboxWithTitle: "iPad配置ホットキーを有効（⌃⌥⇧7/8/9）", target: self, action: #selector(padChanged))
+    lazy var wsBox: NSButton = NSButton(checkboxWithTitle: "ワークスペース（Rex＋Web）を有効（⌃⌥⇧0〜6/J/K/U）", target: self, action: #selector(wsChanged))
+    lazy var rexBox: NSButton = NSButton(checkboxWithTitle: "Rexの前／次を設定済み（init.lua）", target: self, action: #selector(rexChanged))
 
     func b(_ t: String, _ s: Selector) -> NSButton { let x = NSButton(title: t, target: self, action: s); x.controlSize = .large; return x }
     func label(_ s: String) -> NSTextField { let l = NSTextField(labelWithString: s); l.font = .boldSystemFont(ofSize: 14); return l }
@@ -55,7 +62,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         resp.isEditable = false
         applyFont()
         status.font = .systemFont(ofSize: 14)
-        padInfo.font = .systemFont(ofSize: 13)
+        padInfo.font = .systemFont(ofSize: 13); wsInfo.font = .systemFont(ofSize: 13)
         wheelInfo.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); wheelInfo.textColor = .secondaryLabelColor
         wheelInfo.lineBreakMode = .byTruncatingTail; wheelInfo.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         control.onWheelInfo = { [weak self] s in DispatchQueue.main.async { guard let self, !self.localOn else { return }; self.wheelInfo.stringValue = s } }
@@ -63,6 +70,8 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pxPop.target = self; pxPop.action = #selector(pxChanged)
         appPop.target = self; appPop.action = #selector(appChanged)
         refreshApps()
+        wsDetail = [wsInfo, row([rexBox, b("設定例をコピー", #selector(copyRexExample))]),
+                    row([b("元に戻して解除", #selector(wsRestore)), b("登録だけ消去", #selector(wsForget))])]
         let st = NSStackView(views: [
             row([rxBtn, cancelBtn]),
             label("下書き（Claudeへの指示・受信結果）"), draftSV,
@@ -73,20 +82,27 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             row([b("左半分に配置", #selector(fit)), b("元に戻す", #selector(restore))]),
             row([smoothBox, pxPop, wheelInfo]),
             row([padBox]), padInfo,
+            row([wsBox]), wsDetail[0], wsDetail[1], wsDetail[2],
             status])
         st.orientation = .vertical; st.alignment = .leading; st.distribution = .fill; st.spacing = 8
         st.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         win.contentView = st
-        for v in [draftSV, respSV, status, padInfo] as [NSView] { v.widthAnchor.constraint(equalTo: st.widthAnchor, constant: -24).isActive = true }
+        for v in [draftSV, respSV, status, padInfo, wsInfo] as [NSView] { v.widthAnchor.constraint(equalTo: st.widthAnchor, constant: -24).isActive = true }
         for v in [draftSV, respSV] { v.setContentHuggingPriority(.init(1), for: .vertical) }
         draftSV.heightAnchor.constraint(equalTo: respSV.heightAnchor, multiplier: 0.45).isActive = true
-        respSV.heightAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
-        win.title = "MiniKVM Desk 1.2"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
+        respSV.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        win.title = "MiniKVM Desk 2.0"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
         win.minSize = NSSize(width: 420, height: 720)
         if let v = NSScreen.main?.visibleFrame { win.setContentSize(NSSize(width: 520, height: min(880, v.height - 60))) }
         win.intercept = { [weak self] e in self?.handle(e) ?? false }
         updateButtons()
+        control.isWorkspaceWindow = { [weak self] w in self?.workspace.owns(WorkspaceWindow(raw: w)) ?? false }
+        pad.willRun = { [weak self] in self?.wsKeys.clearMarker() }
+        wsKeys.willRun = { [weak self] in self?.pad.clearMarker() }
         padBox.state = .on; startPad()
+        rexBox.state = UserDefaults.standard.bool(forKey: Self.rexKey) ? .on : .off
+        workspace.rexBindingsReady = rexBox.state == .on
+        if UserDefaults.standard.bool(forKey: Self.wsKey) { startWorkspace() } else { showWorkspace() }
         if NSScreen.screens.count == 1 { placeLeft() } else { win.center() }; win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -133,7 +149,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func handle(_ e: NSEvent) -> Bool {
         if e.type == .scrollWheel { return wheel(e) }
         if e.type == .flagsChanged { dropLocal() }
-        if !rx, padOn, e.type == .keyDown, Self.isPadKey(e) { return true }  // ホットキーの文字を入力欄へ渡さない
+        if !rx, e.type == .keyDown, (padOn && Self.isPadKey(e)) || (wsOn && Self.isWorkspaceKey(e)) { return true }  // ホットキーの文字を入力欄へ渡さない
         guard rx else { return false }
         switch e.type {
         case .keyUp: return true
@@ -272,16 +288,19 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func dropLocal() { smoother.reset(); wheelTimer?.invalidate(); wheelTimer = nil; wheelSV = nil }
     func showLocal() { if localOn || !smoothOn { wheelInfo.stringValue = "内蔵 \(wSent)/\(wDrawn)" } }
 
-    // iPad配置（1.2）: ⌃⌥⇧7/8/9 → 1=Artifact, 2=アプリ全体, 3=元に戻す。Deskを隠しても有効
+    // iPad配置: ⌃⌥⇧7/8/9 → 1=Artifact, 2=アプリ全体, 3=元に戻す。Deskを隠しても有効
     static let padNames = [1: "Artifact", 2: "アプリ全体", 3: "元に戻す"]
-    static func isPadKey(_ e: NSEvent) -> Bool {
-        [25, 26, 28].contains(e.keyCode) && e.modifierFlags.intersection([.command, .control, .option, .shift]) == [.control, .option, .shift]
+    static func isPadKey(_ e: NSEvent) -> Bool { [25, 26, 28].contains(e.keyCode) && hotKeyMods(e) }
+    static func isWorkspaceKey(_ e: NSEvent) -> Bool { WorkspaceCommand.allCases.contains { $0.keyCode == e.keyCode } && hotKeyMods(e) }
+    static func hotKeyMods(_ e: NSEvent) -> Bool {
+        e.modifierFlags.intersection([.command, .control, .option, .shift]) == [.control, .option, .shift]
     }
     func showPad(_ m: String, ok: Bool) {
         padInfo.stringValue = m; padInfo.textColor = ok ? NSColor.labelColor : NSColor.systemRed; say(m)
     }
     func startPad() {
         if padOn { pad.stop(); padOn = false }
+        pad.screenFrame = { [weak self] in self?.control.padDisplay }
         let ok = pad.start { [weak self] c in
             guard let self else { return (false, "MiniKVM Deskが終了しています") }
             if Thread.isMainThread { return self.padRun(c) }
@@ -289,7 +308,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if !ok { pad.stop() }
         padOn = ok; padBox.state = ok ? .on : .off
-        if ok { showPad("MiniKVM Desk 1.2: iPad配置が使用可能です（⌃⌥⇧7=Artifact / 8=アプリ全体 / 9=元に戻す）。Deskを隠しても有効です", ok: true) }
+        if ok { showPad("MiniKVM Desk 2.0: iPad配置が使用可能です（⌃⌥⇧7=Artifact / 8=アプリ全体 / 9=元に戻す）。Deskを隠しても有効です", ok: true) }
         else { showPad("エラー: iPad配置ホットキー（⌃⌥⇧7/8/9）を登録できませんでした。他のアプリとの重複を確認し、チェックを入れ直して再試行してください", ok: false) }
     }
     func stopPad(_ m: String) { if padOn { pad.stop() }; padOn = false; padBox.state = .off; showPad(m, ok: true) }
@@ -303,6 +322,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else if Self.padNames[c] == nil { r = (false, "不明なコマンドです") }
         else if rx { r = (false, "受信中のため拒否しました") }
         else if running { r = (false, "Claude実行中のため拒否しました") }
+        else if workspace.busy { r = (false, "ワークスペースの操作中のため拒否しました") }
         else if padBusy { r = (false, "iPad配置の実行中のため拒否しました") }
         else { padBusy = true; r = control.arrangePad(c); padBusy = false }
         let detail = r.1.isEmpty ? (r.0 ? "完了" : "失敗しました") : r.1
@@ -310,10 +330,68 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return r
     }
 
+    // ワークスペース（2.0）: 初回はオフ。利用者がオンにしたときだけキーを登録する
+    static let wsKey = "workspaceEnabled", rexKey = "rexBindingsReady"
+    func showWorkspace(_ m: String? = nil) {
+        for v in wsDetail { v.isHidden = !wsOn }
+        wsBox.state = wsOn ? .on : .off
+        let list = WorkspaceKind.allCases.map { k in
+            workspace.entries[k].map { "\(k.title): 登録済み（\($0.app.bundleID)・PID \($0.app.pid)）" } ?? "\(k.title): 未登録"
+        }
+        wsInfo.stringValue = list.joined(separator: "\n") + "\n対象の窓を手前にして⌃⌥⇧0で登録。1=Rex / 2=Web / 6=元に戻す"
+        if let m { say(m) }
+    }
+    func startWorkspace() {
+        wsOn = wsKeys.start(async: { [weak self] id, done in self?.workspaceRun(id, done) })
+        if wsOn { UserDefaults.standard.set(true, forKey: Self.wsKey) }
+        showWorkspace(wsOn ? "ワークスペースを有効にしました。RexとChromeの窓を1つずつ手前にして⌃⌥⇧0で登録してください"
+            : "エラー: ワークスペースのホットキーを登録できませんでした: \(wsKeys.failure)。他のアプリとの重複を確認し、チェックを入れ直してください")
+    }
+    @objc func wsChanged() {
+        if wsBox.state == .on { startWorkspace(); return }
+        workspace.cancel()
+        func off(_ m: String) {
+            wsKeys.stop(); wsOn = false
+            UserDefaults.standard.set(false, forKey: Self.wsKey); showWorkspace(m)
+        }
+        if workspace.entries.isEmpty { off("ワークスペースを無効にしました"); return }
+        workspace.run(.restore) { [weak self] o in
+            guard let self else { return }
+            // 戻せない窓が残る間は、元の位置の記録を失わないよう有効のままにする
+            if self.workspace.entries.isEmpty { off("ワークスペースを無効にしました。" + o.message) }
+            else { self.showWorkspace("ワークスペースを無効にできません: " + o.message) }
+        }
+    }
+    @objc func rexChanged() {
+        let on = rexBox.state == .on
+        workspace.rexBindingsReady = on; UserDefaults.standard.set(on, forKey: Self.rexKey)
+        say(on ? "Rexの前／次（⌃⌥⇧3/4）を許可しました" : "Rexの前／次（⌃⌥⇧3/4）を送らない設定にしました")
+    }
+    @objc func copyRexExample() {
+        guard let u = Bundle.main.url(forResource: "rex-init-example", withExtension: "lua"),
+              let s = try? String(contentsOf: u, encoding: .utf8) else { say("設定例を読み込めませんでした"); return }
+        copy(s)
+    }
+    @objc func wsRestore() { workspace.run(.restore) { [weak self] o in self?.showWorkspace(o.message) } }
+    @objc func wsForget() { workspace.forget(); showWorkspace("登録だけを消去しました。窓は動かしていません") }
+    func workspaceRun(_ id: Int, _ done: @escaping (PadOutcome) -> Void) {
+        func reply(_ o: WorkspaceOutcome) {
+            showWorkspace((o.ack != nil ? "ワークスペース: " : "ワークスペース エラー: ") + o.message)
+            done(PadOutcome(ok: o.ack != nil, message: o.message, screen: o.screen, cells: o.ack?.cells ?? [], seconds: WorkspaceAck.seconds))
+        }
+        func refuse(_ m: String) { reply(WorkspaceOutcome(ack: nil, message: m, screen: workspace.entries.values.first?.display.frame)) }
+        guard let c = WorkspaceCommand(rawValue: id - 1) else { refuse("不明なコマンドです"); return }
+        if rx { refuse("受信中のため拒否しました") }
+        else if running { refuse("Claude実行中のため拒否しました") }
+        else if padBusy { refuse("iPad配置の実行中のため拒否しました") }
+        else { workspace.run(c, done: reply) }
+    }
+
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { win.makeKeyAndOrderFront(nil); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ n: Notification) {
         if padOn { pad.stop(); padOn = false }
+        workspace.cancel(); wsKeys.stop(); wsOn = false
         if rx { endRx("終了") }
         runner.stop()
         dropLocal(); localOn = false

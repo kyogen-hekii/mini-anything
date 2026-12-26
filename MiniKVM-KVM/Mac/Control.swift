@@ -2,8 +2,13 @@ import AppKit
 import CoreGraphics
 
 final class DesktopControl {
-    private struct Saved { let win: AXUIElement; let pid: pid_t; let rect: CGRect }
+    private struct Saved { let win: AXUIElement; let pid: pid_t; let rect: CGRect; var placed: CGRect }
     private var saved: Saved?
+    private(set) var padDisplay: CGRect?
+    private var padOriginScreen: CGRect?
+    /// ワークスペース登録中の窓か。二重に位置を記録しないため、単独配置の対象から外す
+    var isWorkspaceWindow: ((AXUIElement) -> Bool)?
+    private static let workspaceGuide = "ワークスペースに登録中の窓です。Rex／Webの切替を使うか、⌃⌥⇧6で元に戻してから使ってください。"
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var timer: Timer?
@@ -19,7 +24,7 @@ final class DesktopControl {
     private var lastInfo = ""
     var onWheelInfo: ((String) -> Void)?
     var isSmoothing: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
-    private let axGuide = "アクセシビリティの許可が必要です。システム設定 > プライバシーとセキュリティ > アクセシビリティで MiniKVM Desk をオンにしてから、もう一度押してください。"
+    let axGuide = "アクセシビリティの許可が必要です。システム設定 > プライバシーとセキュリティ > アクセシビリティで MiniKVM Desk をオンにしてから、もう一度押してください。"
 
     init() {}
     deinit { stopTap() }
@@ -37,6 +42,7 @@ final class DesktopControl {
         AXUIElementSetMessagingTimeout(appEl, 1.0)
         guard let win = frontWindow(appEl) else { return "\(name)の標準ウインドウが見つかりません。" }
         AXUIElementSetMessagingTimeout(win, 1.0)
+        if isWorkspaceWindow?(win) == true { return Self.workspaceGuide }
         if attr(win, "AXFullScreen") as? Bool == true { return "フルスクリーンのウインドウは配置できません。" }
         guard let old = geometry(win) else { return "\(name)のウインドウ位置を取得できません。" }
         let f = screen.frame, v = screen.visibleFrame
@@ -46,8 +52,9 @@ final class DesktopControl {
             _ = place(win, old)
             return "\(name)のウインドウを左半分に収められなかったため、元に戻しました。"
         }
-        if let s = saved, s.pid == app.processIdentifier, CFEqual(s.win, win) {} else {
-            saved = Saved(win: win, pid: app.processIdentifier, rect: old)
+        if let s = saved, s.pid == app.processIdentifier, CFEqual(s.win, win) { saved?.placed = now } else {
+            padOriginScreen = nil
+            saved = Saved(win: win, pid: app.processIdentifier, rect: old, placed: now)
         }
         ownWin = nil
         _ = AXUIElementPerformAction(win, kAXRaiseAction as CFString)
@@ -70,6 +77,14 @@ final class DesktopControl {
         return place(s.win, s.rect) ? "元の位置と大きさに戻しました。" : "元に戻せませんでした。ウインドウが閉じられた可能性があります。"
     }
 
+    /// ワークスペース登録へ記録を引き継ぐ。配置したままなら配置前の位置を返し、その後動かされていれば今の位置を元とするためnil
+    func releaseSaved(_ win: AXUIElement, current: CGRect) -> CGRect? {
+        guard let s = saved, CFEqual(s.win, win) else { return nil }
+        saved = nil
+        padOriginScreen = nil
+        return Self.padEdgesMatch(current, s.placed) ? s.rect : nil
+    }
+
     private func fitOwn(_ screen: NSScreen, _ name: String) -> String {
         guard let w = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return "\(name)のウインドウが見つかりません。" }
         if w.styleMask.contains(.fullScreen) { return "フルスクリーンのウインドウは配置できません。" }
@@ -85,7 +100,7 @@ final class DesktopControl {
         return "\(name)のウインドウを左半分に配置しました。「元に戻す」で戻せます。"
     }
 
-    private func attr(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
+    func attr(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
         var ref: CFTypeRef?
         return AXUIElementCopyAttributeValue(el, name as CFString, &ref) == .success ? ref : nil
     }
@@ -98,7 +113,7 @@ final class DesktopControl {
         }
     }
 
-    private func geometry(_ w: AXUIElement) -> CGRect? {
+    func geometry(_ w: AXUIElement) -> CGRect? {
         guard let pr = attr(w, kAXPositionAttribute), let sr = attr(w, kAXSizeAttribute),
               CFGetTypeID(pr) == AXValueGetTypeID(), CFGetTypeID(sr) == AXValueGetTypeID() else { return nil }
         var p = CGPoint.zero, s = CGSize.zero
@@ -106,7 +121,7 @@ final class DesktopControl {
         return CGRect(origin: p, size: s)
     }
 
-    private func place(_ w: AXUIElement, _ r: CGRect) -> Bool {
+    func place(_ w: AXUIElement, _ r: CGRect) -> Bool {
         var p = r.origin, s = r.size
         guard let pv = AXValueCreate(.cgPoint, &p), let sv = AXValueCreate(.cgSize, &s) else { return false }
         _ = AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, sv)
@@ -265,10 +280,9 @@ final class DesktopControl {
 // MARK: iPad配置
 
 extension DesktopControl {
-    private static let padChromeIDs: Set<String> = [
+    static let padChromeIDs: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary", "com.google.Chrome.dev",
     ]
-    private static let padScreen = CGRect(x: 0, y: 0, width: 2560, height: 1440)
     private static let padTolerance: CGFloat = 2
 
     static func padTarget(_ command: Int) -> CGRect? {
@@ -293,9 +307,8 @@ extension DesktopControl {
     func arrangePad(_ command: Int) -> (Bool, String) {
         guard command == 3 || DesktopControl.padTarget(command) != nil else { return (false, "不明な操作です。") }
         let screens = NSScreen.screens
-        guard screens.count == 1, let screen = screens.first, screen.frame == DesktopControl.padScreen else {
-            return (false, "2560×1440ポイントの画面1枚のときだけ使えます。")
-        }
+        padDisplay = nil
+        guard let primaryTop = screens.first?.frame.maxY else { return (false, "画面が見つかりません。") }
         if command == 3, saved == nil { return (false, "戻す配置はありません。") }
         guard AXIsProcessTrusted() else { return (false, axGuide) }
         guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated else {
@@ -314,17 +327,25 @@ extension DesktopControl {
         }
         let win = ref as! AXUIElement
         AXUIElementSetMessagingTimeout(win, 1.0)
-        if command == 3 { return restorePad(win, pid, name) }
+        if isWorkspaceWindow?(win) == true { return (false, Self.workspaceGuide) }
+        guard let old = geometry(win) else { return (false, "ウインドウ位置を取得できません。") }
+        guard let index = PadLayout.screenIndex(window: old, frames: screens.map({ $0.frame }), primaryTop: primaryTop) else {
+            return (false, "対象の窓の半分より多くを2560×1440ポイントの画面内に置いてください。")
+        }
+        let screen = screens[index]
+        padDisplay = screen.frame
+        if command == 3 {
+            guard padOriginScreen == screen.frame else { return (false, "元の画面で配置した窓を選んでください。") }
+            return restorePad(win, pid, name)
+        }
         if command == 1, !DesktopControl.padChromeIDs.contains(app.bundleIdentifier ?? "") {
             return (false, "Artifact配置はGoogle Chrome(Beta/Canary/Dev含む)の通常ウインドウだけに使えます。")
         }
         if let why = padReject(win, name) { return (false, why) }
-        guard let target = DesktopControl.padTarget(command) else { return (false, "不明な操作です。") }
-        let visible = DesktopControl.padVisibleAX(frame: screen.frame, visible: screen.visibleFrame)
-        guard visible.contains(target) else {
+        guard let local = DesktopControl.padTarget(command),
+              let target = PadLayout.target(local: local, screen: screen.frame, visible: screen.visibleFrame, primaryTop: primaryTop) else {
             return (false, "Dockやメニューバーと重なり表示領域に収まらないため配置できません。")
         }
-        guard let old = geometry(win) else { return (false, "\(name)のウインドウ位置を取得できません。") }
         guard padSettable(win, kAXPositionAttribute), padSettable(win, kAXSizeAttribute) else {
             return (false, "\(name)のウインドウは位置や大きさを変更できません。")
         }
@@ -333,8 +354,9 @@ extension DesktopControl {
             _ = place(win, old)
             return (false, "\(name)のウインドウを指定の位置と大きさにできなかったため、元に戻しました。")
         }
-        if let s = saved, s.pid == pid, CFEqual(s.win, win) {} else {
-            saved = Saved(win: win, pid: pid, rect: old)
+        if let s = saved, s.pid == pid, CFEqual(s.win, win), padOriginScreen == screen.frame { saved?.placed = now } else {
+            padOriginScreen = screen.frame
+            saved = Saved(win: win, pid: pid, rect: old, placed: now)
         }
         ownWin = nil
         return (true, command == 1
@@ -356,7 +378,7 @@ extension DesktopControl {
         return (true, "\(name)のウインドウを元の位置と大きさに戻しました。")
     }
 
-    private func padReject(_ win: AXUIElement, _ name: String) -> String? {
+    func padReject(_ win: AXUIElement, _ name: String) -> String? {
         guard attr(win, kAXRoleAttribute) as? String == kAXWindowRole,
               attr(win, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole else {
             return "\(name)の標準ウインドウではないため配置できません。"
@@ -374,7 +396,7 @@ extension DesktopControl {
         return nil
     }
 
-    private func padSettable(_ w: AXUIElement, _ name: String) -> Bool {
+    func padSettable(_ w: AXUIElement, _ name: String) -> Bool {
         var ok: DarwinBoolean = false
         return AXUIElementIsAttributeSettable(w, name as CFString, &ok) == .success && ok.boolValue
     }

@@ -3,9 +3,22 @@
 <plist version="1.0">
 <dict>
 	<key>files</key>
-	<dict/>
+	<dict>
+		<key>Resources/rex-init-example.lua</key>
+		<data>
+		eG6/lk26WbK13gCFFLgD0PQD5ac=
+		</data>
+	</dict>
 	<key>files2</key>
-	<dict/>
+	<dict>
+		<key>Resources/rex-init-example.lua</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			aRnY7NxvKJFWHTJ2NAcLbkQVri5JIjtF5w/9s4B5oUw=
+			</data>
+		</dict>
+	</dict>
 	<key>rules</key>
 	<dict>
 		<key>^Resources/</key>
