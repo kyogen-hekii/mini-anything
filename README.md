@@ -6,7 +6,7 @@ iPad miniからKVM経由でMacの承認画面を読み、項目ごとに判断�
 
 ## MiniKVM 4.0
 
-[MiniKVM Desk 2.0](MiniKVM-KVM/README.md) では、RexとChromeのウィンドウを登録して切り替えられます。iPad側は4.0のままです。付属の試用手順に記載された5.0は含まれていません。Chrome拡張 [MiniKVM Tabs 1.0](MiniKVM-KVM/Chrome/) で専用ウィンドウのタブを切り替えられます。
+[MiniKVM Desk 2.2](MiniKVM-KVM/README.md) では、RexとChromeのウィンドウを登録して切り替えられます。新機能の「Web読み取りスクロール」は起動時にオフです。付属の試用手順はiPad版7.0.0を想定していますが、このリポジトリに含まれるiPad版は4.0です。Chrome拡張 [MiniKVM Tabs 1.0](MiniKVM-KVM/Chrome/) で専用ウィンドウのタブを切り替えられます。
 
 iPadからComet Pro経由でMacを操作するためのアプリです。[導入と操作手順](MiniKVM-KVM/はじめに.md)をご覧ください。
 

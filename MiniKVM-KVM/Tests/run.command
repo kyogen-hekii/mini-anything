@@ -4,5 +4,5 @@
 set -eu
 set -o pipefail
 cd "${0:A:h}/.."
-cat Mac/{Core,Control,PadLayout,PadKeys,WorkspaceCore,Workspace}.swift Tests/{WorkspaceTests,main}.swift \
+cat Mac/{Core,Control,PadLayout,PadKeys,WorkspaceCore,Workspace,WebScrollCore,WebScroll}.swift Tests/{WorkspaceTests,WebScrollTests,main}.swift \
  | swift -suppress-warnings -swift-version 5 - Mac/rex-init-example.lua 2>&1 | tee Tests/results.log

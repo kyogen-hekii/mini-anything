@@ -1,6 +1,6 @@
 import AppKit
 
-/// ワークスペースの実機側。アクセシビリティで窓を操作し、固定のキーだけを対象プロセスへ送る。
+/// ワークスペースの実機側。アクセシビリティで窓を操作し、固定のキーだけを対象プロセス（RexかChrome）へ送る。
 final class WorkspaceDesktop: WorkspaceBackend {
     private static let modifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand]
     private let control: DesktopControl
@@ -48,7 +48,7 @@ final class WorkspaceDesktop: WorkspaceBackend {
     func front() -> Result<(app: WorkspaceApp, window: WorkspaceWindow), WorkspaceFailure> {
         func no(_ m: String) -> Result<(app: WorkspaceApp, window: WorkspaceWindow), WorkspaceFailure> { .failure(WorkspaceFailure(message: m)) }
         guard let r = NSWorkspace.shared.frontmostApplication else { return no("前面のアプリが見つかりません。") }
-        guard r.processIdentifier != getpid() else { return no("MiniKVM Desk自身は登録できません。RexまたはChromeの窓を手前にしてください。") }
+        guard r.processIdentifier != getpid() else { return no("MiniKVM Desk自身は登録できません。Rex・Chrome・Claudeの窓を手前にしてください。") }
         let name = r.localizedName ?? "アプリ"
         guard let app = Self.identify(r) else { return no("\(name)のプロセスを確認できないため登録できません。") }
         guard let w = focusedWindow(app.pid) else { return no("\(name)の操作中のウインドウが見つかりません。") }
@@ -77,6 +77,8 @@ final class WorkspaceDesktop: WorkspaceBackend {
         }
         return nil
     }
+
+    func isMain(_ window: WorkspaceWindow) -> Bool { control.attr(ax(window), kAXMainAttribute) as? Bool == true }
 
     // MARK: 位置
 
@@ -172,8 +174,11 @@ final class WorkspaceDesktop: WorkspaceBackend {
         return (down, up)
     }
 
+    /// Claudeにはどのキーも送らない（エンジン側の確認に加えて実機側でも止める）
+    static func mayPost(to app: WorkspaceApp) -> Bool { app.bundleID != WorkspaceKind.claudeBundleID }
+
     func post(_ stroke: WorkspaceStroke, to app: WorkspaceApp) -> Bool {
-        guard let e = Self.events(stroke) else { return false }
+        guard Self.mayPost(to: app), let e = Self.events(stroke) else { return false }
         e.down.postToPid(app.pid)
         e.up.postToPid(app.pid)
         return true

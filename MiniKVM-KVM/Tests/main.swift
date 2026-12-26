@@ -104,3 +104,4 @@ precondition(PadLayout.target(local: artifact, screen: left, visible: vis(primar
 
 print("PASS MULTI")
 runWorkspaceTests()
+runWebScrollTests()

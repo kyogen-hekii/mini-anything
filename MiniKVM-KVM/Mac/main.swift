@@ -15,11 +15,13 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let control = DesktopControl()
     let pad = PadKeys()  // iPad配置（⌃⌥⇧7/8/9）
     var padOn = false, padBusy = false
-    let wsKeys = PadKeys(.workspace)  // ワークスペース（⌃⌥⇧0〜6/J/K/U、任意）
+    let wsKeys = PadKeys(.workspace)  // ワークスペース（⌃⌥⇧0〜6/J/K/U、任意。2.1のT/Y/Hは機能ごとに任意）
     lazy var workspace = WorkspaceEngine(WorkspaceDesktop(control))
     var wsOn = false
     let wsInfo = NSTextField(wrappingLabelWithString: "")
     var wsDetail: [NSView] = []
+    lazy var webScroll = WebScrollSession(WebScrollDesktop(control))  // 2.2（任意・起動時は必ずオフ）
+    let webInfo = NSTextField(wrappingLabelWithString: "")
     let padInfo = NSTextField(wrappingLabelWithString: "")
     var dec = FrameDecoder()
     var rx = false, rxKeys = 0, rxStart = 0.0, rxLast = 0.0
@@ -47,6 +49,11 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     lazy var padBox: NSButton = NSButton(checkboxWithTitle: "iPad配置ホットキーを有効（⌃⌥⇧7/8/9）", target: self, action: #selector(padChanged))
     lazy var wsBox: NSButton = NSButton(checkboxWithTitle: "ワークスペース（Rex＋Web）を有効（⌃⌥⇧0〜6/J/K/U）", target: self, action: #selector(wsChanged))
     lazy var rexBox: NSButton = NSButton(checkboxWithTitle: "Rexの前／次を設定済み（init.lua）", target: self, action: #selector(rexChanged))
+    // 2.1（任意・初回はオフ）。ワークスペースが無効でも常に表示し、設定だけ先に変えられる
+    lazy var claudeBox: NSButton = NSButton(checkboxWithTitle: "Claude窓（⌃⌥⇧T）", target: self, action: #selector(featureChanged))
+    lazy var fontBox: NSButton = NSButton(checkboxWithTitle: "Rex文字サイズ（⌃⌥⇧Y/H）", target: self, action: #selector(featureChanged))
+
+    lazy var webBox: NSButton = NSButton(checkboxWithTitle: "Web読み取りスクロール（iPad用・1目盛り20px）", target: self, action: #selector(webChanged))
 
     func b(_ t: String, _ s: Selector) -> NSButton { let x = NSButton(title: t, target: self, action: s); x.controlSize = .large; return x }
     func label(_ s: String) -> NSTextField { let l = NSTextField(labelWithString: s); l.font = .boldSystemFont(ofSize: 14); return l }
@@ -63,6 +70,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         applyFont()
         status.font = .systemFont(ofSize: 14)
         padInfo.font = .systemFont(ofSize: 13); wsInfo.font = .systemFont(ofSize: 13)
+        webInfo.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         wheelInfo.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); wheelInfo.textColor = .secondaryLabelColor
         wheelInfo.lineBreakMode = .byTruncatingTail; wheelInfo.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         control.onWheelInfo = { [weak self] s in DispatchQueue.main.async { guard let self, !self.localOn else { return }; self.wheelInfo.stringValue = s } }
@@ -82,18 +90,19 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             row([b("左半分に配置", #selector(fit)), b("元に戻す", #selector(restore))]),
             row([smoothBox, pxPop, wheelInfo]),
             row([padBox]), padInfo,
-            row([wsBox]), wsDetail[0], wsDetail[1], wsDetail[2],
+            row([wsBox]), row([claudeBox, fontBox]), wsDetail[0], wsDetail[1], wsDetail[2],
+            row([webBox]), webInfo,
             status])
         st.orientation = .vertical; st.alignment = .leading; st.distribution = .fill; st.spacing = 8
         st.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         win.contentView = st
-        for v in [draftSV, respSV, status, padInfo, wsInfo] as [NSView] { v.widthAnchor.constraint(equalTo: st.widthAnchor, constant: -24).isActive = true }
+        for v in [draftSV, respSV, status, padInfo, wsInfo, webInfo] as [NSView] { v.widthAnchor.constraint(equalTo: st.widthAnchor, constant: -24).isActive = true }
         for v in [draftSV, respSV] { v.setContentHuggingPriority(.init(1), for: .vertical) }
         draftSV.heightAnchor.constraint(equalTo: respSV.heightAnchor, multiplier: 0.45).isActive = true
         respSV.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
-        win.title = "MiniKVM Desk 2.0"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
+        win.title = "MiniKVM Desk 2.2"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
         win.minSize = NSSize(width: 420, height: 720)
-        if let v = NSScreen.main?.visibleFrame { win.setContentSize(NSSize(width: 520, height: min(880, v.height - 60))) }
+        if let v = NSScreen.main?.visibleFrame { win.setContentSize(NSSize(width: 520, height: min(940, v.height - 60))) }
         win.intercept = { [weak self] e in self?.handle(e) ?? false }
         updateButtons()
         control.isWorkspaceWindow = { [weak self] w in self?.workspace.owns(WorkspaceWindow(raw: w)) ?? false }
@@ -102,7 +111,15 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         padBox.state = .on; startPad()
         rexBox.state = UserDefaults.standard.bool(forKey: Self.rexKey) ? .on : .off
         workspace.rexBindingsReady = rexBox.state == .on
+        for (box, help) in [(claudeBox, "Claudeデスクトップ版（com.anthropic.claudefordesktop）の主ウインドウを3つ目の窓として⌃⌥⇧0で登録し、⌃⌥⇧Tで切り替えます。Claudeへはキーを送りません。"),
+                            (fontBox, "登録したRexが手前のときだけ、⌃⌥⇧Yで⌘=、⌃⌥⇧Hで⌘−を1回送ります。")] {
+            box.toolTip = help; box.setAccessibilityHelp(help)
+        }
+        claudeBox.state = UserDefaults.standard.bool(forKey: Self.claudeKey) ? .on : .off
+        fontBox.state = UserDefaults.standard.bool(forKey: Self.fontKey) ? .on : .off
+        _ = workspace.update(boxFeatures)  // 起動直後は登録がないため必ず反映される
         if UserDefaults.standard.bool(forKey: Self.wsKey) { startWorkspace() } else { showWorkspace() }
+        setUpWebScroll()
         if NSScreen.screens.count == 1 { placeLeft() } else { win.center() }; win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -149,7 +166,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func handle(_ e: NSEvent) -> Bool {
         if e.type == .scrollWheel { return wheel(e) }
         if e.type == .flagsChanged { dropLocal() }
-        if !rx, e.type == .keyDown, (padOn && Self.isPadKey(e)) || (wsOn && Self.isWorkspaceKey(e)) { return true }  // ホットキーの文字を入力欄へ渡さない
+        if !rx, e.type == .keyDown, (padOn && Self.isPadKey(e)) || (wsOn && Self.isWorkspaceKey(e, workspace.features)) { return true }  // ホットキーの文字を入力欄へ渡さない
         guard rx else { return false }
         switch e.type {
         case .keyUp: return true
@@ -239,6 +256,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func pxChanged() { if smoothOn, let a = selected { startSmooth(a) } }
     func startSmooth(_ a: NSRunningApplication) {
         dropLocal()
+        webScroll.disable()  // 2つの調整を同時に使わない
         if a.processIdentifier == NSRunningApplication.current.processIdentifier {
             _ = control.smooth(nil, pixels: 0)
             if !localOn { wSent = 0; wDrawn = 0 }
@@ -291,7 +309,9 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // iPad配置: ⌃⌥⇧7/8/9 → 1=Artifact, 2=アプリ全体, 3=元に戻す。Deskを隠しても有効
     static let padNames = [1: "Artifact", 2: "アプリ全体", 3: "元に戻す"]
     static func isPadKey(_ e: NSEvent) -> Bool { [25, 26, 28].contains(e.keyCode) && hotKeyMods(e) }
-    static func isWorkspaceKey(_ e: NSEvent) -> Bool { WorkspaceCommand.allCases.contains { $0.keyCode == e.keyCode } && hotKeyMods(e) }
+    static func isWorkspaceKey(_ e: NSEvent, _ f: WorkspaceFeatures) -> Bool {
+        WorkspaceCommand.allCases.contains { f.allows($0) && $0.keyCode == e.keyCode } && hotKeyMods(e)
+    }
     static func hotKeyMods(_ e: NSEvent) -> Bool {
         e.modifierFlags.intersection([.command, .control, .option, .shift]) == [.control, .option, .shift]
     }
@@ -308,7 +328,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if !ok { pad.stop() }
         padOn = ok; padBox.state = ok ? .on : .off
-        if ok { showPad("MiniKVM Desk 2.0: iPad配置が使用可能です（⌃⌥⇧7=Artifact / 8=アプリ全体 / 9=元に戻す）。Deskを隠しても有効です", ok: true) }
+        if ok { showPad("MiniKVM Desk 2.2: iPad配置が使用可能です（⌃⌥⇧7=Artifact / 8=アプリ全体 / 9=元に戻す）。Deskを隠しても有効です", ok: true) }
         else { showPad("エラー: iPad配置ホットキー（⌃⌥⇧7/8/9）を登録できませんでした。他のアプリとの重複を確認し、チェックを入れ直して再試行してください", ok: false) }
     }
     func stopPad(_ m: String) { if padOn { pad.stop() }; padOn = false; padBox.state = .off; showPad(m, ok: true) }
@@ -316,6 +336,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if padBox.state == .on { startPad() } else { stopPad("iPad配置ホットキーを無効にしました。チェックを入れると再度有効になります") }
     }
     func padRun(_ c: Int) -> (Bool, String) {
+        webScroll.stop(.command)
         let name = Self.padNames[c] ?? "不明"
         let r: (Bool, String)
         if !padOn { r = (false, "iPad配置ホットキーは無効です") }
@@ -331,23 +352,59 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     // ワークスペース（2.0）: 初回はオフ。利用者がオンにしたときだけキーを登録する
-    static let wsKey = "workspaceEnabled", rexKey = "rexBindingsReady"
+    // 2.1: Claude窓（T）とRex文字サイズ（Y/H）はそれぞれ任意。オフの機能のキーは登録しない
+    static let wsKey = "workspaceEnabled", rexKey = "rexBindingsReady", claudeKey = "claudeEnabled", fontKey = "rexFontEnabled"
+    var boxFeatures: WorkspaceFeatures { WorkspaceFeatures(claude: claudeBox.state == .on, rexFont: fontBox.state == .on) }
     func showWorkspace(_ m: String? = nil) {
-        for v in wsDetail { v.isHidden = !wsOn }
+        // 戻していない窓が残る間は「元に戻して解除」を隠さない
+        for v in wsDetail { v.isHidden = !wsOn && workspace.entries.isEmpty }
         wsBox.state = wsOn ? .on : .off
-        let list = WorkspaceKind.allCases.map { k in
+        let f = workspace.features
+        claudeBox.state = f.claude ? .on : .off; fontBox.state = f.rexFont ? .on : .off
+        let list = WorkspaceKind.allCases.filter { f.allows($0) || workspace.entries[$0] != nil }.map { k in
             workspace.entries[k].map { "\(k.title): 登録済み（\($0.app.bundleID)・PID \($0.app.pid)）" } ?? "\(k.title): 未登録"
         }
-        wsInfo.stringValue = list.joined(separator: "\n") + "\n対象の窓を手前にして⌃⌥⇧0で登録。1=Rex / 2=Web / 6=元に戻す"
+        let keys = "1=Rex / 2=Web" + (f.claude ? " / T=Claude" : "") + " / 6=元に戻す" + (f.rexFont ? " / Y・H=Rexの文字 大・小" : "")
+        wsInfo.stringValue = list.joined(separator: "\n") + "\n対象の窓を手前にして⌃⌥⇧0で登録。" + keys
         if let m { say(m) }
     }
+    func registerWorkspaceKeys() -> Bool {
+        let ids = workspace.features.hotKeyIDs
+        return wsKeys.start(async: { [weak self] id, done in self?.workspaceRun(id, done) }, include: { ids.contains($0) })
+    }
     func startWorkspace() {
-        wsOn = wsKeys.start(async: { [weak self] id, done in self?.workspaceRun(id, done) })
+        wsOn = registerWorkspaceKeys()
         if wsOn { UserDefaults.standard.set(true, forKey: Self.wsKey) }
-        showWorkspace(wsOn ? "ワークスペースを有効にしました。RexとChromeの窓を1つずつ手前にして⌃⌥⇧0で登録してください"
+        showWorkspace(wsOn ? "ワークスペースを有効にしました。RexとChrome" + (workspace.features.claude ? "（とClaude）" : "") + "の窓を1つずつ手前にして⌃⌥⇧0で登録してください"
             : "エラー: ワークスペースのホットキーを登録できませんでした: \(wsKeys.failure)。他のアプリとの重複を確認し、チェックを入れ直してください")
     }
+    @objc func featureChanged() {
+        let old = workspace.features, want = boxFeatures
+        guard want != old else { showWorkspace(); return }
+        if let e = workspace.update(want) { showWorkspace(e.message); return }
+        // 有効中はキーを登録し直す。追加のキーが登録できなければ元の設定へ戻す
+        if wsOn, !registerWorkspaceKeys() {
+            let why = wsKeys.failure
+            _ = workspace.update(old)
+            wsOn = registerWorkspaceKeys()
+            showWorkspace("エラー: 追加のホットキーを登録できませんでした: \(why)。他のアプリとの重複を確認してください"
+                + (wsOn ? "。設定は元のままです" : "。ワークスペースのキーも登録できなくなりました。チェックを入れ直してください"))
+            return
+        }
+        UserDefaults.standard.set(want.claude, forKey: Self.claudeKey); UserDefaults.standard.set(want.rexFont, forKey: Self.fontKey)
+        var m: [String] = []
+        if want.claude != old.claude {
+            m.append(want.claude ? "Claude窓（⌃⌥⇧T）を使います。Claudeのメインの窓を手前にして⌃⌥⇧0で登録してください。Claudeへはキーを送りません"
+                : "Claude窓（⌃⌥⇧T）を使わない設定にしました")
+        }
+        if want.rexFont != old.rexFont {
+            m.append(want.rexFont ? "Rex文字サイズ（⌃⌥⇧Y=大 / H=小）を使います。登録したRexが手前のときだけ⌘=／⌘−を1回送ります"
+                : "Rex文字サイズ（⌃⌥⇧Y/H）を使わない設定にしました")
+        }
+        showWorkspace(m.joined(separator: "。") + (wsOn ? "" : "（ワークスペースを有効にすると使えます）"))
+    }
     @objc func wsChanged() {
+        webScroll.stop(.command)
         if wsBox.state == .on { startWorkspace(); return }
         workspace.cancel()
         func off(_ m: String) {
@@ -372,12 +429,15 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               let s = try? String(contentsOf: u, encoding: .utf8) else { say("設定例を読み込めませんでした"); return }
         copy(s)
     }
-    @objc func wsRestore() { workspace.run(.restore) { [weak self] o in self?.showWorkspace(o.message) } }
-    @objc func wsForget() { workspace.forget(); showWorkspace("登録だけを消去しました。窓は動かしていません") }
+    @objc func wsRestore() { webScroll.stop(.command); workspace.run(.restore) { [weak self] o in self?.showWorkspace(o.message) } }
+    @objc func wsForget() { webScroll.stop(.command); workspace.forget(); showWorkspace("登録だけを消去しました。窓は動かしていません") }
     func workspaceRun(_ id: Int, _ done: @escaping (PadOutcome) -> Void) {
+        webScroll.stop(.command)  // どの操作でも、窓に触る前に止める
         func reply(_ o: WorkspaceOutcome) {
             showWorkspace((o.ack != nil ? "ワークスペース: " : "ワークスペース エラー: ") + o.message)
-            done(PadOutcome(ok: o.ack != nil, message: o.message, screen: o.screen, cells: o.ack?.cells ?? [], seconds: WorkspaceAck.seconds))
+            done(o.pad)
+            // 始めるのは、登録したChromeの窓への切替を確認できたときだけ
+            if o.ack == .activated(.web), let e = workspace.entries[.web] { webScroll.arm(e.app, e.window, e.display) }
         }
         func refuse(_ m: String) { reply(WorkspaceOutcome(ack: nil, message: m, screen: workspace.entries.values.first?.display.frame)) }
         guard let c = WorkspaceCommand(rawValue: id - 1) else { refuse("不明なコマンドです"); return }
@@ -387,9 +447,42 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { workspace.run(c, done: reply) }
     }
 
+    // Web読み取りスクロール（2.2）: 設定は保存せず、起動時は必ずオフ
+    static let webNote = "動作中は、登録したWebの窓の上で使うMacの段つきホイールも1目盛り20pxになります。トラックパッドと、ほかの窓は変わりません。"
+    func setUpWebScroll() {
+        webBox.toolTip = Self.webNote; webBox.setAccessibilityHelp(Self.webNote)
+        webScroll.onUpdate = { [weak self] in self?.showWeb() }
+        let center = NSWorkspace.shared.notificationCenter
+        for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            center.addObserver(self, selector: #selector(webRecheck), name: n, object: nil)
+        }
+        for n in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            center.addObserver(self, selector: #selector(webScreenChanged), name: n, object: nil)
+        }
+        showWeb()
+    }
+    @objc func webRecheck() { webScroll.watch() }
+    @objc func webScreenChanged() { webScroll.stop(.screen) }
+    func applicationDidChangeScreenParameters(_ n: Notification) { webScroll.stop(.screen) }
+    func showWeb() {
+        webBox.state = webScroll.isOn ? .on : .off
+        webInfo.stringValue = webScroll.summary + (webScroll.isOn ? "\n" + Self.webNote : "")
+        webInfo.textColor = webScroll.state == .active ? .systemGreen : .labelColor
+    }
+    @objc func webChanged() {
+        guard webBox.state == .on else { webScroll.disable(); say("Web読み取りスクロールをオフにしました。通常のスクロールに戻りました"); return }
+        guard AXIsProcessTrusted() else { webBox.state = .off; say(control.axGuide); return }
+        let was = smoothOn
+        if was { smoothOff(nil) }
+        webScroll.enable()
+        say((was ? "縦ホイール平滑化を解除しました。" : "") + "Web読み取りスクロールを準備しました。"
+            + (wsOn ? "" : "ワークスペースを有効にしてChromeの窓を登録し、") + "⌃⌥⇧2でWebへ切り替えると始まります")
+    }
+
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { win.makeKeyAndOrderFront(nil); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ n: Notification) {
+        webScroll.disable()
         if padOn { pad.stop(); padOn = false }
         workspace.cancel(); wsKeys.stop(); wsOn = false
         if rx { endRx("終了") }

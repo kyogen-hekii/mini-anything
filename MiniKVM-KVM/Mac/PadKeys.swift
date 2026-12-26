@@ -10,6 +10,11 @@ struct PadKeySet {
     ])
     static let workspace = PadKeySet(signature: 0x5044_4B57, // "PDKW"
                                      keys: WorkspaceCommand.allCases.map { (Int($0.keyCode), $0.title) })
+
+    /// 登録するキー。IDはkeysの位置+1で、登録しないキーがあっても番号は変わらない。
+    func active(_ include: (Int) -> Bool) -> [(id: Int, code: Int, name: String)] {
+        keys.enumerated().compactMap { include($0.offset + 1) ? ($0.offset + 1, $0.element.code, $0.element.name) : nil }
+    }
 }
 
 struct PadOutcome {
@@ -56,8 +61,9 @@ final class PadKeys {
         })
     }
 
-    func start(async handler: @escaping Handler) -> Bool {
-        if !Thread.isMainThread { return DispatchQueue.main.sync { start(async: handler) } }
+    /// includeで選んだIDのキーだけを登録する（既定はすべて）。
+    func start(async handler: @escaping Handler, include: (Int) -> Bool = { _ in true }) -> Bool {
+        if !Thread.isMainThread { return DispatchQueue.main.sync { start(async: handler, include: include) } }
         stop()
         failure = ""
         let target = GetApplicationEventTarget()
@@ -70,9 +76,9 @@ final class PadKeys {
             return Unmanaged<PadKeys>.fromOpaque(data).takeUnretainedValue().receive(event)
         }, numericCast(specs.count), specs, Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
         guard status == noErr else { stop(); failure = "イベント受信（\(status)）"; return false }
-        for (index, key) in set.keys.enumerated() {
+        for key in set.active(include) {
             var ref: EventHotKeyRef?
-            let id = EventHotKeyID(signature: set.signature, id: UInt32(index + 1))
+            let id = EventHotKeyID(signature: set.signature, id: UInt32(key.id))
             let result = RegisterEventHotKey(UInt32(key.code), Self.modifiers, id, target, OptionBits(kEventHotKeyExclusive), &ref)
             guard result == noErr, let ref else { stop(); failure = "「\(key.name)」のキー（\(result)）"; return false }
             hotKeys.append(ref)
@@ -182,7 +188,8 @@ final class PadKeys {
         panel?.orderOut(nil)
     }
 
-    private static func makePanel(opaque: Bool) -> Panel {
+    /// 手前に出ず、クリックもスクロールも受けない表示専用の窓
+    static func makePanel(opaque: Bool) -> Panel {
         let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
@@ -197,7 +204,7 @@ final class PadKeys {
         return panel
     }
 
-    private final class Panel: NSPanel {
+    final class Panel: NSPanel {
         override var canBecomeKey: Bool { false }
         override var canBecomeMain: Bool { false }
         override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }

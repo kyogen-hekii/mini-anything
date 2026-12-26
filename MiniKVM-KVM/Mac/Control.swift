@@ -8,15 +8,16 @@ final class DesktopControl {
     private var padOriginScreen: CGRect?
     /// ワークスペース登録中の窓か。二重に位置を記録しないため、単独配置の対象から外す
     var isWorkspaceWindow: ((AXUIElement) -> Bool)?
-    private static let workspaceGuide = "ワークスペースに登録中の窓です。Rex／Webの切替を使うか、⌃⌥⇧6で元に戻してから使ってください。"
+    private static let workspaceGuide = "ワークスペースに登録中の窓です。Rex／Web／Claudeの切替を使うか、⌃⌥⇧6で元に戻してから使ってください。"
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var timer: Timer?
     private var targetPID: pid_t = 0
     private var step = 40
     private var smoother = Smoother()
-    private static let mark: Int64 = 0x4D4B5644
-    private static let mods: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
+    /// Deskが作ったスクロール信号の印。平滑化とWebスクロールのどちらも、この印の信号には触れない
+    static let mark: Int64 = 0x4D4B5644
+    static let mods: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
     private weak var ownWin: NSWindow?
     private var ownRect = NSRect.zero
     private var received = 0
@@ -185,18 +186,28 @@ final class DesktopControl {
         return nil
     }
 
-    private func ownerPID(at p: CGPoint) -> pid_t? {
+    private func ownerPID(at p: CGPoint) -> pid_t? { hit(at: p)?.pid }
+
+    /// ポインタの真下の実窓。窓サーバへの問い合わせだけで、対象アプリの応答は待たない
+    func hit(at p: CGPoint) -> WebScrollHit? {
         // CG(主画面左上原点)→Cocoa(主画面左下原点)。窓サーバのヒットテストでクリック透過overlayを除外し、通常層の実窓だけ採用
         guard let scr = NSScreen.screens.first else { return nil }
         let num = NSWindow.windowNumber(at: NSPoint(x: p.x, y: scr.frame.maxY - p.y), belowWindowWithWindowNumber: 0)
-        if num > 0,
-           let w = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(clamping: num)) as? [[String: Any]])?.first,
-           w[kCGWindowLayer as String] as? Int == 0,
-           let a = w[kCGWindowAlpha as String] as? Double, a > 0.05,
-           let b = w[kCGWindowBounds as String] as? NSDictionary,
-           let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.contains(p),
-           let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid > 0 { return pid }
-        return nil
+        guard num > 0,
+              let w = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(clamping: num)) as? [[String: Any]])?.first,
+              let h = Self.windowHit(w), h.frame.contains(p) else { return nil }
+        return h
+    }
+
+    /// 窓一覧の1件から、通常層の見えている窓だけを取り出す
+    static func windowHit(_ w: [String: Any]) -> WebScrollHit? {
+        guard w[kCGWindowLayer as String] as? Int == 0,
+              let a = w[kCGWindowAlpha as String] as? Double, a > 0.05,
+              let id = w[kCGWindowNumber as String] as? Int, id > 0,
+              let b = w[kCGWindowBounds as String] as? NSDictionary,
+              let r = CGRect(dictionaryRepresentation: b as CFDictionary),
+              let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid > 0 else { return nil }
+        return WebScrollHit(windowID: CGWindowID(clamping: id), pid: pid, frame: r)
     }
 
     private enum Kind { case step(Int), skip, mods, continuous }

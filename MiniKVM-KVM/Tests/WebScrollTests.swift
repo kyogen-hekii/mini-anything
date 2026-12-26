@@ -1,0 +1,391 @@
+import AppKit
+
+// Webスクロール（2.2）の試験。窓・時計・受信・送出はすべて偽物で、作った信号はどこにも送らない。
+
+private var webChecks = 0, webFailures = 0
+private func webCheck(_ ok: Bool, _ what: String) {
+    webChecks += 1
+    if !ok { webFailures += 1; print("FAIL WEBSCROLL \(what)") }
+}
+
+private final class FakeWeb: WebScrollBackend {
+    static let app = WorkspaceApp(pid: 4242, started: 7, bundleID: "com.google.Chrome", path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", name: "Google Chrome")
+    static let window = WorkspaceWindow(raw: "web" as NSString)
+    static let display = WorkspaceDisplay(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440), primaryTop: 1440)
+    static let frame = CGRect(x: 819, y: 32, width: 922, height: 1404)
+
+    var keep: AnyObject?
+    var clock = 100.0
+    private var jobs: [(id: Int, at: Double, every: Double?, block: () -> Void)] = []
+    private var nextJob = 0
+    var isSmoothing = false
+    var located: (windowID: CGWindowID, frame: CGRect)? = (77, FakeWeb.frame)
+    var connected = true
+    var front: pid_t? = 4242
+    var at: CGPoint? = CGPoint(x: 1200, y: 700)
+    var under: WebScrollHit? = WebScrollHit(windowID: 77, pid: 4242, frame: FakeWeb.frame)
+    var modifiers = false
+    var probeResult = WebScrollProbe.ok
+    var probeDelay: Double? = 0.01  // nil=応答なし
+    var probes = 0
+    var tapAllowed = true, enabled = false
+    var event: ((CGEvent) -> Bool)?, trouble: (() -> Void)?
+    var posts: [(px: Int, pid: pid_t, id: CGWindowID, at: CGPoint, time: Double)] = []
+    var postOK = true
+    var marker: CGRect?, cells: [Int] = []
+
+    func now() -> Double { clock }
+    private func add(_ delay: Double, _ every: Double?, _ block: @escaping () -> Void) -> Int {
+        nextJob += 1
+        jobs.append((nextJob, clock + delay, every, block))
+        return nextJob
+    }
+    func every(_ seconds: Double, _ block: @escaping () -> Void) -> () -> Void {
+        let id = add(seconds, seconds, block)
+        return { [weak self] in self?.jobs.removeAll { $0.id == id } }
+    }
+    func soon(_ block: @escaping () -> Void) { _ = add(0, nil, block) }
+    var timers: Int { jobs.filter { $0.every != nil }.count }
+
+    /// 仮想時計を進め、時刻順に実行する
+    func advance(_ seconds: Double) {
+        let end = clock + seconds
+        while let i = jobs.indices.filter({ jobs[$0].at <= end + 1e-9 }).min(by: { jobs[$0].at < jobs[$1].at }) {
+            let j = jobs[i]
+            clock = max(clock, j.at)
+            if let e = j.every { jobs[i].at = clock + e } else { jobs.remove(at: i) }
+            j.block()
+        }
+        clock = end
+    }
+
+    func locate(_ app: WorkspaceApp, _ display: WorkspaceDisplay) -> (windowID: CGWindowID, frame: CGRect)? { located }
+    func isConnected(_ display: WorkspaceDisplay) -> Bool { connected }
+    func frontPID() -> pid_t? { front }
+    func pointer() -> CGPoint? { at }
+    func hit(_ p: CGPoint) -> WebScrollHit? { under }
+    func modifiersDown() -> Bool { modifiers }
+    func probe(_ t: WebScrollTarget, _ done: @escaping (WebScrollProbe) -> Void) {
+        probes += 1
+        guard let d = probeDelay else { return }
+        let r = probeResult
+        _ = add(d, nil) { done(r) }
+    }
+    func startTap(event: @escaping (CGEvent) -> Bool, trouble: @escaping () -> Void) -> Bool {
+        guard tapAllowed else { return false }
+        self.event = event; self.trouble = trouble; enabled = true
+        return true
+    }
+    func stopTap() { event = nil; trouble = nil; enabled = false }
+    var tapEnabled: Bool { enabled }
+    func post(_ pixels: Int, to t: WebScrollTarget, at p: CGPoint) -> Bool {
+        guard postOK else { return false }
+        posts.append((pixels, t.app.pid, t.windowID, p, clock))
+        return true
+    }
+    func showMarker(_ frame: CGRect, _ cells: [Int]) { marker = frame; self.cells = cells }
+    func hideMarker() { marker = nil }
+
+    /// 受信したことにする。戻り値は「止めたか」。受信していなければ素通し
+    func send(_ e: CGEvent) -> Bool { event?(e) ?? false }
+    var total: Int { posts.reduce(0) { $0 + $1.px } }
+}
+
+private func wheel(_ lines: Int32 = -1, _ change: (CGEvent) -> Void = { _ in }) -> CGEvent {
+    let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0)!
+    e.location = CGPoint(x: 1200, y: 700)
+    e.flags = []
+    change(e)
+    return e
+}
+
+private func started(_ setUp: (FakeWeb) -> Void = { _ in }) -> (FakeWeb, WebScrollSession) {
+    let f = FakeWeb(), s = WebScrollSession(f)
+    f.keep = s  // 呼び出しは弱参照のため、試験の間は必ず残す
+    setUp(f)
+    s.enable()
+    s.arm(FakeWeb.app, FakeWeb.window, FakeWeb.display)
+    f.advance(0.02)
+    return (f, s)
+}
+
+/// 受信もタイマーも帯も残っていない
+private func quiet(_ f: FakeWeb) -> Bool { !f.enabled && f.event == nil && f.marker == nil && f.timers == 0 }
+
+func runWebScrollTests() {
+    filterTests(); geometryTests(); authorizationTests(); timingTests(); stopTests(); staleTests(); escapeTests(); markerTests()
+    guard webFailures == 0 else { print("FAIL WEBSCROLL (\(webFailures)/\(webChecks))"); exit(1) }
+    print("PASS WEBSCROLL (\(webChecks) checks)")
+}
+
+private func filterTests() {
+    func kind(_ e: CGEvent) -> WebScrollInput { WebScrollInput.classify(e) }
+    for n: Int32 in [1, 2, 7, 40] {
+        webCheck(kind(wheel(n)) == .pulse(1) && kind(wheel(-n)) == .pulse(-1), "量\(n)は符号だけにする")
+    }
+    webCheck(kind(wheel(-1) { $0.flags = .maskAlphaShift }) == .pulse(-1), "CapsLockは修飾に数えない")
+    for m: CGEventFlags in [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn] {
+        webCheck(kind(wheel(-1) { $0.flags = m }) == .modified, "修飾キーつきは対象外 \(m.rawValue)")
+    }
+    webCheck(kind(wheel(-1) { $0.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }) == .continuous, "連続スクロールは対象外")
+    webCheck(kind(wheel(-1) { $0.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2) }) == .continuous, "指の段階つきは対象外")
+    webCheck(kind(wheel(-1) { $0.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 1) }) == .continuous, "慣性は対象外")
+    let pixel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0)!
+    pixel.flags = []
+    webCheck(kind(pixel) == .continuous, "px単位の信号は対象外")
+    let side = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: -1, wheel2: 1, wheel3: 0)!
+    side.flags = []
+    webCheck(kind(side) == .other, "横の成分があれば対象外")
+    webCheck(kind(wheel(0)) == .other, "動きなしは対象外")
+    webCheck(kind(wheel(-1) { $0.setIntegerValueField(.eventSourceUserData, value: DesktopControl.mark) }) == .own, "自分の印は無視")
+    webCheck(DesktopControl.wheelStep(wheel(-1)) == -1 && DesktopControl.wheelStep(wheel(3)) == 1, "2.1の平滑化の判定は変えない")
+
+    var old = Smoother(), out: [Int] = []
+    old.push(-40)
+    while old.pending != 0 { out.append(old.tick()) }
+    webCheck(out == Array(repeating: -5, count: 8), "2.1の平滑化は8回のまま")
+    old.push(9999)
+    webCheck(old.pending == 240, "2.1の上限は240のまま")
+}
+
+private func geometryTests() {
+    let t = WebScrollTarget(app: FakeWeb.app, window: FakeWeb.window, display: FakeWeb.display, windowID: 77, frame: FakeWeb.frame)
+    func hit(_ id: CGWindowID = 77, _ pid: pid_t = 4242, _ r: CGRect = FakeWeb.frame) -> WebScrollHit { WebScrollHit(windowID: id, pid: pid, frame: r) }
+    let p = CGPoint(x: 1200, y: 700)
+    webCheck(t.covers(p, hit()), "登録した窓の上")
+    webCheck(t.covers(CGPoint(x: 819, y: 32), hit()) && !t.covers(CGPoint(x: 818, y: 700), hit()) && !t.covers(CGPoint(x: 1741, y: 700), hit())
+        && !t.covers(CGPoint(x: 1200, y: 31), hit()) && !t.covers(CGPoint(x: 1200, y: 1436), hit()), "窓の端")
+    webCheck(!t.covers(p, nil) && !t.covers(p, hit(78)) && !t.covers(p, hit(77, 1)), "別の窓・別のアプリ・窓なし")
+    webCheck(t.covers(p, hit(77, 4242, FakeWeb.frame.offsetBy(dx: 2, dy: 0))) && !t.covers(p, hit(77, 4242, FakeWeb.frame.offsetBy(dx: 3, dy: 0))), "窓が動いたら対象外")
+    let m = WebScrollSession.markerRect
+    webCheck(DesktopControl.padTarget(1)!.contains(m) && m.width / 8 == 16 && m.height == 16, "帯はWebの窓の中・16pxのマス8個")
+    webCheck(!m.intersects(CGRect(x: 1152, y: 0, width: 256, height: 64)), "帯は従来の4色の合図と重ならない")
+    webCheck(WebScrollSession.cells == [0b011, 0b101, 0b110, 0b001, 0b100, 0b010, 0b101, 0b011], "帯の色")
+}
+
+private func authorizationTests() {
+    let f = FakeWeb(), s = WebScrollSession(f)
+    webCheck(s.state == .off && !s.isOn && quiet(f), "起動時はオフ")
+    s.arm(FakeWeb.app, FakeWeb.window, FakeWeb.display)
+    webCheck(s.state == .off && quiet(f) && !f.send(wheel()), "オフのままWebへ切り替えても始めない")
+    s.enable()
+    webCheck(s.state == .waiting && quiet(f) && !f.send(wheel()) && f.probes == 0, "オンにしただけでは受信しない")
+    s.arm(FakeWeb.app, FakeWeb.window, FakeWeb.display)
+    webCheck(s.state == .checking && f.enabled && f.marker == nil && !f.send(wheel()), "最初の確認が済むまで帯を出さず素通し")
+    f.advance(0.02)
+    webCheck(s.state == .active && f.marker == CGRect(x: 1456, y: 1392, width: 128, height: 16) && f.cells == WebScrollSession.cells, "確認後に帯を出す")
+    webCheck(f.send(wheel()), "動作中は1目盛りを受け取る")
+
+    // 別の画面でも、その画面の同じ位置に帯を出す
+    let right = WorkspaceDisplay(frame: CGRect(x: 2560, y: 0, width: 2560, height: 1440), primaryTop: 1440)
+    s.arm(FakeWeb.app, FakeWeb.window, right); f.advance(0.02)
+    webCheck(f.marker == CGRect(x: 4016, y: 1392, width: 128, height: 16), "右の画面の帯")
+
+    func refused(_ why: WebScrollStop, _ what: String, app: WorkspaceApp = FakeWeb.app, display: WorkspaceDisplay = FakeWeb.display, _ setUp: @escaping (FakeWeb) -> Void = { _ in }) {
+        let f = FakeWeb(), s = WebScrollSession(f)
+        setUp(f); s.enable(); s.arm(app, FakeWeb.window, display); f.advance(1)
+        webCheck(s.state == .waiting && s.lastStop == why && quiet(f) && !f.send(wheel()) && f.posts.isEmpty, "開始しない: \(what)")
+    }
+    func other(_ id: String, _ pid: pid_t = 4242) -> WorkspaceApp { WorkspaceApp(pid: pid, started: 7, bundleID: id, path: "/x", name: "Google Chrome") }
+    refused(.ineligible, "Rex", app: other("example.rex"))
+    refused(.ineligible, "ChromeのWebアプリ", app: other("com.google.Chrome.app.x"))
+    refused(.ineligible, "Claude", app: other(WorkspaceKind.claudeBundleID))
+    refused(.ineligible, "Desk自身", app: other("com.google.Chrome", getpid()))
+    refused(.ineligible, "2560×1440以外", display: WorkspaceDisplay(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080), primaryTop: 1080))
+    refused(.ineligible, "画面なし") { $0.connected = false }
+    refused(.smoothing, "平滑化と同時") { $0.isSmoothing = true }
+    refused(.focus, "手前が別のアプリ") { $0.front = 1 }
+    refused(.ambiguous, "窓を特定できない") { $0.located = nil }
+    refused(.tap, "受信を開始できない") { $0.tapAllowed = false }
+    refused(.window, "確認で不一致") { $0.probeResult = .changed(.window) }
+}
+
+private func timingTests() {
+    for sign: Int32 in [-1, 1] {
+        let (f, s) = started(), t0 = f.clock
+        webCheck(f.send(wheel(sign * 9)) && f.posts.isEmpty, "受信の処理中には送らない")
+        f.advance(0.0501)
+        webCheck(f.posts.map(\.px) == [7, 7, 6].map { $0 * Int(sign) }, "1目盛りは20px・3回・向きを保つ \(f.posts.map(\.px))")
+        webCheck(f.posts.allSatisfy { $0.time - t0 <= 0.0501 }, "約50ms以内")
+        f.advance(1)
+        webCheck(f.posts.count == 3 && f.timers == 1, "送り終えたら60Hzの処理を止める")
+        webCheck(s.stats == .init(received: 1, sent: 3, pixels: 20, passed: 0, trimmed: 0), "カウンター")
+    }
+    // iPadの想定: 40ms間隔で8目盛り
+    let (f, s) = started(), t0 = f.clock
+    for _ in 0..<8 { webCheck(f.send(wheel()), "連続した目盛り"); f.advance(0.04) }
+    f.advance(0.05)
+    webCheck(f.total == -160 && f.posts.last!.time - t0 <= 0.04 * 7 + 0.0667, "8目盛りで正確に160px・遅れを残さない \(f.total)")
+    webCheck(f.posts.allSatisfy { abs($0.px) <= 14 } && s.stats.trimmed == 0, "1回の量が跳ねない")
+
+    // まとめて届いてもためる量に上限がある
+    let (g, u) = started()
+    for _ in 0..<50 { _ = g.send(wheel()) }
+    g.advance(1)
+    webCheck(g.total == -WebScrollSession.limit && u.stats.trimmed == 45 && g.posts.count == 3, "上限100px \(g.total)")
+
+    // 反転は残りを捨てて新しい向きだけ
+    let (h, _) = started()
+    _ = h.send(wheel(-1)); h.advance(0.017); _ = h.send(wheel(1)); h.advance(1)
+    webCheck(h.posts.map(\.px) == [-7, 7, 7, 6], "反転 \(h.posts.map(\.px))")
+
+    // 処理が詰まった後に、古い分をまとめて動かさない
+    let (k, _) = started()
+    webCheck(k.send(wheel()), "詰まる前に受け取る")
+    k.clock += 0.4; k.advance(0.5)
+    webCheck(k.posts.isEmpty, "古い分は捨てる")
+    webCheck(k.send(wheel()), "その後の目盛りは受け取る")
+    k.advance(0.1)
+    webCheck(k.total == -20, "新しい分だけ動かす")
+}
+
+private func stopTests() {
+    // 受け取った直後に止める。残りは送らず、受信・帯・タイマーを残さない
+    func stops(_ why: WebScrollStop, _ what: String, state: WebScrollSession.State = .waiting, _ act: (FakeWeb, WebScrollSession) -> Void) {
+        let (f, s) = started()
+        _ = f.send(wheel()); f.advance(0.017)
+        let n = f.posts.count
+        webCheck(n == 1 && f.marker != nil, "停止前は動作中: \(what)")
+        act(f, s)
+        f.advance(0.2)
+        webCheck(s.state == state && s.lastStop == why && quiet(f), "停止: \(what) \(s.state) \(String(describing: s.lastStop))")
+        webCheck(!f.send(wheel()), "停止後は素通し: \(what)")
+        f.front = 4242; f.probeResult = .ok; f.connected = true
+        f.advance(5)
+        webCheck(s.state == state && quiet(f), "自動で再開しない: \(what)")
+    }
+    stops(.command, "ワークスペースの操作") { _, s in s.stop(.command) }
+    stops(.off, "チェックを外す", state: .off) { _, s in s.disable() }
+    stops(.screen, "画面の変更") { _, s in s.stop(.screen) }
+    stops(.tap, "受信の停止通知") { f, _ in f.trouble?() }
+    stops(.tap, "受信が無効になっていた") { f, _ in f.enabled = false }
+    stops(.focus, "手前のアプリの変更") { f, _ in f.front = 1 }
+    stops(.focus, "同じアプリの別の窓") { f, _ in f.probeResult = .changed(.focus) }
+    stops(.window, "窓の移動") { f, _ in f.probeResult = .changed(.window) }
+    stops(.screen, "画面が外れた") { f, _ in f.connected = false }
+
+    // 止めた瞬間に送出が止まる
+    for act in [{ (f: FakeWeb, s: WebScrollSession) in s.stop(.command) }, { f, s in s.disable() }, { f, s in f.trouble?() }, { f, s in f.front = 1 }] {
+        let (f, s) = started()
+        _ = f.send(wheel()); f.advance(0.017)
+        act(f, s); f.advance(1)
+        webCheck(f.posts.count == 1, "残りの12〜13pxを送らない")
+    }
+    // 送る直前の確認: 窓を外れた・別の窓が重なった・修飾キー・ポインタ不明・送出失敗
+    for (what, act) in [("窓の外", { $0.at = CGPoint(x: 10, y: 10) }), ("別の窓", { $0.under = WebScrollHit(windowID: 5, pid: 4242, frame: FakeWeb.frame) }),
+                        ("修飾キー", { $0.modifiers = true }), ("ポインタ不明", { $0.at = nil }), ("送出失敗", { $0.postOK = false })] as [(String, (FakeWeb) -> Void)] {
+        let (f, s) = started()
+        _ = f.send(wheel()); act(f); f.advance(1)
+        webCheck(f.posts.isEmpty && f.timers == 1 && s.state == .active, "送る直前に中止: \(what)")
+    }
+    // 受信時の確認
+    for (what, act) in [("窓の外", { (f: FakeWeb) in f.under = nil }), ("別のアプリの窓", { f in f.under = WebScrollHit(windowID: 77, pid: 9, frame: FakeWeb.frame) }),
+                        ("手前が別のアプリ", { f in f.front = 9 })] as [(String, (FakeWeb) -> Void)] {
+        let (f, s) = started()
+        act(f)
+        webCheck(!f.send(wheel()) && s.stats.passed == 1 && s.stats.received == 0, "素通し: \(what)")
+        f.advance(0.1)
+        webCheck(f.posts.isEmpty, "素通しのとき何も送らない: \(what)")
+    }
+    // トラックパッドに切り替えたら残りを捨てる
+    let (f, _) = started()
+    webCheck(f.send(wheel()), "切り替える前は受け取る")
+    webCheck(!f.send(wheel(-1) { $0.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }), "連続スクロールは素通し")
+    f.advance(1)
+    webCheck(f.posts.isEmpty, "残りを捨てる")
+
+    // 10分
+    let (g, s) = started()
+    g.advance(500); webCheck(s.state == .active, "10分未満は続ける")
+    _ = g.send(wheel()); g.advance(590); webCheck(s.state == .active && g.marker != nil, "使うと延びる")
+    _ = g.send(wheel(-1) { $0.flags = .maskCommand }); g.advance(11)
+    webCheck(s.state == .waiting && s.lastStop == .idle && quiet(g), "10分で停止（素通しの信号では延びない）")
+    s.arm(FakeWeb.app, FakeWeb.window, FakeWeb.display); g.advance(0.02)
+    webCheck(s.state == .active && s.stats == .init(), "もう一度切り替えると始まる")
+}
+
+private func staleTests() {
+    // 応答が途切れたら帯を消して素通し。戻れば再開し、2秒で停止
+    let (f, s) = started()
+    f.probeResult = .unknown
+    f.advance(0.9)
+    webCheck(s.state == .paused && f.marker == nil && !f.send(wheel()), "応答待ちの間は帯なし・素通し")
+    f.probeResult = .ok; f.advance(0.3)
+    webCheck(s.state == .active && f.marker != nil && f.send(wheel()), "応答が戻れば再開")
+    f.probeDelay = nil; f.advance(2.5)
+    webCheck(s.state == .waiting && s.lastStop == .unresponsive && quiet(f), "2秒確認できなければ停止")
+
+    // 遅すぎる結果は使わない。問い合わせは重ねない
+    let (g, u) = started { $0.probeDelay = 0.7 }
+    g.advance(1.2)
+    webCheck(u.state != .active && g.marker == nil && g.probes <= 2, "遅い結果では始めない \(u.state) \(g.probes)")
+
+    // 止めた後に届いた古い結果は無視
+    let (h, v) = started { $0.probeDelay = 0.3 }
+    v.stop(.command); h.advance(1)
+    webCheck(v.state == .waiting && quiet(h), "停止後の古い結果で帯を出さない")
+    let (k, w) = started { $0.probeDelay = 0.3 }
+    k.probeResult = .changed(.focus); w.arm(FakeWeb.app, FakeWeb.window, FakeWeb.display); k.probeResult = .ok
+    let old = k.trouble; w.arm(FakeWeb.app, FakeWeb.window, FakeWeb.display); old?()
+    k.advance(0.35)
+    webCheck(w.state == .active, "前回の結果や停止通知で今回を止めない \(w.state)")
+}
+
+private func escapeTests() {
+    // 実際に送る信号の中身（作るだけで送らない）
+    let t = WebScrollTarget(app: FakeWeb.app, window: FakeWeb.window, display: FakeWeb.display, windowID: 77, frame: FakeWeb.frame)
+    let p = CGPoint(x: 1200, y: 700)
+    webCheck(WebScrollDesktop.event(0, t, p) == nil, "0pxは作らない")
+    for px in [-7, 6] {
+        guard let e = WebScrollDesktop.event(px, t, p) else { webCheck(false, "信号の作成"); return }
+        webCheck(e.type == .scrollWheel && e.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == Int64(px)
+            && e.getIntegerValueField(.scrollWheelEventIsContinuous) == 1 && e.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 0, "px単位の縦だけ \(px)")
+        webCheck(e.location == p && e.flags.intersection(DesktopControl.mods).isEmpty
+            && e.getIntegerValueField(.eventSourceUserData) == DesktopControl.mark, "位置・修飾なし・印")
+        webCheck(WebScrollInput.classify(e) == .own && DesktopControl.wheelStep(e) == 0, "Webスクロールも平滑化も自分の信号に触れない")
+        // 自分の信号が戻ってきても、止めず・数えず・増やさない
+        let (f, s) = started()
+        for _ in 0..<20 { webCheck(!f.send(e), "自分の信号は素通し") }
+        f.advance(1)
+        webCheck(f.posts.isEmpty && s.stats == .init() && s.state == .active, "自分の信号で増えない")
+    }
+    // 送り先は登録した窓のプロセスだけ
+    let (f, _) = started()
+    for _ in 0..<5 { _ = f.send(wheel()); f.advance(0.05) }
+    webCheck(!f.posts.isEmpty && f.posts.allSatisfy { $0.pid == 4242 && $0.id == 77 && FakeWeb.frame.contains($0.at) }, "送り先と位置")
+
+    // 実機側のコードに、全体へ流す送出がない
+    let sources = ["Mac/WebScroll.swift", "Mac/WebScrollCore.swift"].compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+    let code = sources.joined()
+    webCheck(sources.count == 2 && !code.contains(".post(tap:") && code.components(separatedBy: "postToPid(").count == 2
+        && code.contains("postToPid(t.app.pid)"), "送出はpostToPid(登録したPID)の1か所だけ")
+    webCheck(code.components(separatedBy: "tapCreate(").count == 2 && !code.contains("keyDown") && !code.contains("UserDefaults"), "受信はスクロールの1つだけ・設定を保存しない")
+
+    // 実機側を作っただけでは、受信も表示もしない
+    let real = WebScrollDesktop(DesktopControl())
+    webCheck(!real.tapEnabled && !real.isSmoothing, "作っただけでは受信しない")
+}
+
+private func markerTests() {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 16, bitsPerSample: 8, samplesPerPixel: 4,
+                               hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let swatch = PadKeys.Swatch(frame: NSRect(x: 0, y: 0, width: 128, height: 16))
+    swatch.cells = WebScrollSession.cells
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    swatch.draw(swatch.bounds)
+    NSGraphicsContext.restoreGraphicsState()
+    for (i, c) in [3, 5, 6, 1, 4, 2, 5, 3].enumerated() {
+        for (x, y) in [(0, 0), (8, 8), (15, 15)] {
+            var p = [Int](repeating: 0, count: 4)
+            rep.getPixel(&p, atX: i * 16 + x, y: y)
+            webCheck(p[0] == (c >> 2 & 1) * 255 && p[1] == (c >> 1 & 1) * 255 && p[2] == (c & 1) * 255, "帯の色 \(i)")
+        }
+    }
+    let (_, s) = started()
+    webCheck(s.summary.hasPrefix("● 動作中"), "動作中の表示")
+    s.stop(.focus)
+    webCheck(s.summary.hasPrefix("○ 待機中") && s.summary.contains("⌃⌥⇧2"), "待機中の表示")
+    s.disable()
+    webCheck(s.summary.hasPrefix("○ オフ"), "オフの表示")
+}

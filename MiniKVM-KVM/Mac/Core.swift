@@ -148,15 +148,21 @@ struct Smoother {
     static let limit = 240
     private(set) var pending = 0
     private var step = 0
+    private let frames: Int
+    private let limit: Int
 
-    init() {}
+    /// 既定は2.1までと同じ。Webスクロールは短い分割と小さい上限で使う
+    init(frames: Int = Smoother.frames, limit: Int = Smoother.limit) {
+        self.frames = max(1, frames)
+        self.limit = max(1, limit)
+    }
 
     mutating func push(_ pixels: Int) {
         guard pixels != 0 else { return }
         if (pending > 0 && pixels < 0) || (pending < 0 && pixels > 0) { pending = 0 }
-        let p = max(-Self.limit, min(Self.limit, pixels))
-        pending = max(-Self.limit, min(Self.limit, pending + p))
-        step = (abs(pending) + Self.frames - 1) / Self.frames
+        let p = max(-limit, min(limit, pixels))
+        pending = max(-limit, min(limit, pending + p))
+        step = (abs(pending) + frames - 1) / frames
     }
 
     mutating func tick() -> Int {
