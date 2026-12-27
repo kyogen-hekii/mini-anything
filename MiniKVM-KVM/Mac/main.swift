@@ -100,7 +100,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for v in [draftSV, respSV] { v.setContentHuggingPriority(.init(1), for: .vertical) }
         draftSV.heightAnchor.constraint(equalTo: respSV.heightAnchor, multiplier: 0.45).isActive = true
         respSV.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
-        win.title = "MiniKVM Desk 2.2"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
+        win.title = "MiniKVM Desk 2.2.1"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
         win.minSize = NSSize(width: 420, height: 720)
         if let v = NSScreen.main?.visibleFrame { win.setContentSize(NSSize(width: 520, height: min(940, v.height - 60))) }
         win.intercept = { [weak self] e in self?.handle(e) ?? false }
@@ -328,7 +328,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if !ok { pad.stop() }
         padOn = ok; padBox.state = ok ? .on : .off
-        if ok { showPad("MiniKVM Desk 2.2: iPad配置が使用可能です（⌃⌥⇧7=Artifact / 8=アプリ全体 / 9=元に戻す）。Deskを隠しても有効です", ok: true) }
+        if ok { showPad("MiniKVM Desk 2.2.1:iPad配置が使用可能です（⌃⌥⇧7=Artifact / 8=アプリ全体 / 9=元に戻す）。Deskを隠しても有効です", ok: true) }
         else { showPad("エラー: iPad配置ホットキー（⌃⌥⇧7/8/9）を登録できませんでした。他のアプリとの重複を確認し、チェックを入れ直して再試行してください", ok: false) }
     }
     func stopPad(_ m: String) { if padOn { pad.stop() }; padOn = false; padBox.state = .off; showPad(m, ok: true) }

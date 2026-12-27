@@ -98,7 +98,7 @@ protocol WebScrollBackend: AnyObject {
     func startTap(event: @escaping (CGEvent) -> Bool, trouble: @escaping () -> Void) -> Bool
     func stopTap()
     var tapEnabled: Bool { get }
-    /// 登録したプロセスだけへ送る
+    /// 送る直前に対象を確かめ直し、登録した窓に届くときだけ送る。送らなければfalse
     func post(_ pixels: Int, to t: WebScrollTarget, at p: CGPoint) -> Bool
 
     func showMarker(_ frame: CGRect, _ cells: [Int])

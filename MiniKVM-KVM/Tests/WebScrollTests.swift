@@ -32,6 +32,9 @@ private final class FakeWeb: WebScrollBackend {
     var event: ((CGEvent) -> Bool)?, trouble: (() -> Void)?
     var posts: [(px: Int, pid: pid_t, id: CGWindowID, at: CGPoint, time: Double)] = []
     var postOK = true
+    var lastHit: (at: CGPoint, time: Double)?
+    var unchecked = 0  // その時刻・その位置の窓を確かめずに送った回数
+    var echo: ((CGEvent) -> Void)?  // 送った信号が自分の受信へ戻る状況を作る
     var marker: CGRect?, cells: [Int] = []
 
     func now() -> Double { clock }
@@ -63,7 +66,7 @@ private final class FakeWeb: WebScrollBackend {
     func isConnected(_ display: WorkspaceDisplay) -> Bool { connected }
     func frontPID() -> pid_t? { front }
     func pointer() -> CGPoint? { at }
-    func hit(_ p: CGPoint) -> WebScrollHit? { under }
+    func hit(_ p: CGPoint) -> WebScrollHit? { lastHit = (p, clock); return under }
     func modifiersDown() -> Bool { modifiers }
     func probe(_ t: WebScrollTarget, _ done: @escaping (WebScrollProbe) -> Void) {
         probes += 1
@@ -80,7 +83,9 @@ private final class FakeWeb: WebScrollBackend {
     var tapEnabled: Bool { enabled }
     func post(_ pixels: Int, to t: WebScrollTarget, at p: CGPoint) -> Bool {
         guard postOK else { return false }
+        if lastHit?.at != p || lastHit?.time != clock { unchecked += 1 }
         posts.append((pixels, t.app.pid, t.windowID, p, clock))
+        if let echo, let e = WebScrollDesktop.event(pixels, t, p) { echo(e) }
         return true
     }
     func showMarker(_ frame: CGRect, _ cells: [Int]) { marker = frame; self.cells = cells }
@@ -113,7 +118,7 @@ private func started(_ setUp: (FakeWeb) -> Void = { _ in }) -> (FakeWeb, WebScro
 private func quiet(_ f: FakeWeb) -> Bool { !f.enabled && f.event == nil && f.marker == nil && f.timers == 0 }
 
 func runWebScrollTests() {
-    filterTests(); geometryTests(); authorizationTests(); timingTests(); stopTests(); staleTests(); escapeTests(); markerTests()
+    filterTests(); geometryTests(); authorizationTests(); timingTests(); stopTests(); postGuardTests(); staleTests(); escapeTests(); feedbackTests(); markerTests()
     guard webFailures == 0 else { print("FAIL WEBSCROLL (\(webFailures)/\(webChecks))"); exit(1) }
     print("PASS WEBSCROLL (\(webChecks) checks)")
 }
@@ -304,6 +309,53 @@ private func stopTests() {
     webCheck(s.state == .active && s.stats == .init(), "もう一度切り替えると始まる")
 }
 
+/// 1目盛りを3回に分けて送る途中で状況が変わったとき。確認は受信時の1度だけでなく、送るたびに行う
+private func postGuardTests() {
+    // ポインタが同じ窓の中で動いたら、その都度、今の位置の窓を確かめて今の位置へ送る
+    let (m, _) = started()
+    let path = [CGPoint(x: 1200, y: 700), CGPoint(x: 900, y: 100), CGPoint(x: 1700, y: 1400)]
+    webCheck(m.send(wheel()) && m.lastHit?.at == path[0], "受信時は信号の位置の窓を確かめる")
+    for p in path { m.at = p; m.advance(0.017) }
+    webCheck(m.posts.map { $0.at } == path && m.total == -20 && m.unchecked == 0, "送るたびに今の位置の窓を確かめる \(m.posts.map { $0.at }) \(m.unchecked)")
+
+    func restore(_ f: FakeWeb) {
+        f.at = CGPoint(x: 1200, y: 700); f.modifiers = false; f.postOK = true
+        f.under = WebScrollHit(windowID: 77, pid: 4242, frame: FakeWeb.frame)
+    }
+    let changes: [(String, (FakeWeb) -> Void)] = [
+        ("ポインタが窓の外へ", { $0.at = CGPoint(x: 10, y: 10) }),
+        ("ポインタ不明", { $0.at = nil }),
+        ("同じアプリの別の窓が重なる", { $0.under = WebScrollHit(windowID: 5, pid: 4242, frame: FakeWeb.frame) }),
+        ("窓番号は同じで別のプロセス", { $0.under = WebScrollHit(windowID: 77, pid: 9, frame: FakeWeb.frame) }),
+        ("窓が動いた", { $0.under = WebScrollHit(windowID: 77, pid: 4242, frame: FakeWeb.frame.offsetBy(dx: 3, dy: 0)) }),
+        ("窓なし", { $0.under = nil }),
+        ("修飾キー", { $0.modifiers = true }),
+        ("送出側の確認で拒否", { $0.postOK = false }),
+    ]
+    for (what, change) in changes {
+        let (f, s) = started()
+        _ = f.send(wheel()); f.advance(0.017)
+        webCheck(f.posts.map { $0.px } == [-7], "変わる前に1回送る: \(what)")
+        change(f); f.advance(0.1)
+        webCheck(f.posts.count == 1 && s.stats.sent == 1 && s.stats.pixels == 7 && f.timers == 1 && s.state == .active, "途中で中止: \(what)")
+        restore(f); f.advance(0.2)
+        webCheck(f.posts.count == 1, "元に戻っても残りを送らない: \(what)")
+        webCheck(f.send(wheel()), "次の目盛りは受け取る: \(what)")
+        f.advance(0.1)
+        webCheck(f.posts.map { $0.px } == [-7, -7, -7, -6] && f.unchecked == 0, "次の目盛りは20pxだけ: \(what)")
+    }
+    // 手前のアプリが変わったら（不明も含む）残りを送らず停止し、戻っても再開しない
+    let fronts: [pid_t?] = [nil, 1, getpid()]
+    for front in fronts {
+        let (f, s) = started()
+        _ = f.send(wheel()); f.advance(0.017)
+        f.front = front; f.advance(0.1)
+        webCheck(f.posts.count == 1 && s.state == .waiting && s.lastStop == .focus && quiet(f), "途中で手前が変わる \(String(describing: front))")
+        f.front = 4242; f.advance(1)
+        webCheck(f.posts.count == 1 && !f.send(wheel()) && quiet(f), "手前に戻っても再開しない \(String(describing: front))")
+    }
+}
+
 private func staleTests() {
     // 応答が途切れたら帯を消して素通し。戻れば再開し、2秒で停止
     let (f, s) = started()
@@ -336,8 +388,20 @@ private func escapeTests() {
     let t = WebScrollTarget(app: FakeWeb.app, window: FakeWeb.window, display: FakeWeb.display, windowID: 77, frame: FakeWeb.frame)
     let p = CGPoint(x: 1200, y: 700)
     webCheck(WebScrollDesktop.event(0, t, p) == nil, "0pxは作らない")
-    for px in [-7, 6] {
-        guard let e = WebScrollDesktop.event(px, t, p) else { webCheck(false, "信号の作成"); return }
+    for px in [-7, 6, 7, -6, 14, -14] {
+        guard let e = WebScrollDesktop.event(px, t, p),
+              let plain = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(px), wheel2: 0, wheel3: 0)
+        else { webCheck(false, "信号の作成"); return }
+        plain.location = p; plain.flags = []
+        // 送り先の窓はWindowServerが位置から決める。窓番号もプロセスも書き込まない
+        for field: CGEventField in [.mouseEventWindowUnderMousePointer, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent, .eventTargetUnixProcessID] {
+            let v = e.getIntegerValueField(field)
+            webCheck(v == plain.getIntegerValueField(field) && v != 77 && v != 4242, "送り先を上書きしない \(field.rawValue)=\(v)")
+        }
+        webCheck(e.getIntegerValueField(.scrollWheelEventScrollPhase) == 0 && e.getIntegerValueField(.scrollWheelEventMomentumPhase) == 0
+            && e.getIntegerValueField(.scrollWheelEventPointDeltaAxis3) == 0, "指の段階・慣性・3つ目の軸なし \(px)")
+        webCheck(e.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1) * Double(px) >= 0
+            && e.getIntegerValueField(.scrollWheelEventDeltaAxis1) * Int64(px) >= 0, "行単位の値と向きが食い違わない \(px)")
         webCheck(e.type == .scrollWheel && e.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == Int64(px)
             && e.getIntegerValueField(.scrollWheelEventIsContinuous) == 1 && e.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 0, "px単位の縦だけ \(px)")
         webCheck(e.location == p && e.flags.intersection(DesktopControl.mods).isEmpty
@@ -349,21 +413,71 @@ private func escapeTests() {
         f.advance(1)
         webCheck(f.posts.isEmpty && s.stats == .init() && s.state == .active, "自分の信号で増えない")
     }
-    // 送り先は登録した窓のプロセスだけ
+    // 送るのは登録した窓の上だけ
     let (f, _) = started()
     for _ in 0..<5 { _ = f.send(wheel()); f.advance(0.05) }
     webCheck(!f.posts.isEmpty && f.posts.allSatisfy { $0.pid == 4242 && $0.id == 77 && FakeWeb.frame.contains($0.at) }, "送り先と位置")
 
-    // 実機側のコードに、全体へ流す送出がない
+    // 実機側のコード。postToPidはWindowServerの振り分けを通らず画面が動かなかったため、.cgSessionEventTapの1か所だけにする
+    // 実物のpostは、確認が壊れていると本当に送ってしまうため呼ばず、書かれている内容だけを見る
     let sources = ["Mac/WebScroll.swift", "Mac/WebScrollCore.swift"].compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
-    let code = sources.joined()
-    webCheck(sources.count == 2 && !code.contains(".post(tap:") && code.components(separatedBy: "postToPid(").count == 2
-        && code.contains("postToPid(t.app.pid)"), "送出はpostToPid(登録したPID)の1か所だけ")
+    let code = sources.map(withoutComments).joined()
+    webCheck(sources.count == 2 && code.components(separatedBy: ".post(tap:").count == 2 && code.contains(".post(tap:.cgSessionEventTap)")
+        && code.components(separatedBy: "backend.post(").count == 2, "送出は.cgSessionEventTapへの1か所だけ")
+    for banned in ["postToPid(", "cghidEventTap", "cgAnnotatedSessionEventTap", "mouseEventWindowUnderMousePointer", "eventTargetUnixProcessID"] {
+        webCheck(!code.contains(banned), "使わない: \(banned)")
+    }
+    // 全体へ流す以上、送る側でも直前に確かめる
+    let parts = (sources.first ?? "").components(separatedBy: "// MARK: 送出")
+    let sending = parts.count == 2 ? withoutComments(parts[1].components(separatedBy: "// MARK: 帯")[0]) : ""
+    webCheck(sending.contains(".post(tap:"), "送出の区画")
+    for needed in ["processStart(", "frontPID()", "pointer()", "modifiersDown()", "covers(", "hit("] {
+        webCheck(sending.contains(needed), "送る直前の確認: \(needed)")
+    }
     webCheck(code.components(separatedBy: "tapCreate(").count == 2 && !code.contains("keyDown") && !code.contains("UserDefaults"), "受信はスクロールの1つだけ・設定を保存しない")
 
     // 実機側を作っただけでは、受信も表示もしない
     let real = WebScrollDesktop(DesktopControl())
     webCheck(!real.tapEnabled && !real.isSmoothing, "作っただけでは受信しない")
+}
+
+/// 行末までの注釈と空白を除く。注釈に書いた名前や書式の違いで判定を変えない
+private func withoutComments(_ s: String) -> String {
+    s.components(separatedBy: "\n").map { $0.components(separatedBy: "//")[0] }.joined(separator: "\n").filter { !$0.isWhitespace }
+}
+
+/// .cgSessionEventTapへ送った信号は自分の受信にも戻る。その場で戻っても後から戻っても、止めず・増やさず・残りを捨てない
+private func feedbackTests() {
+    for later in [false, true] {
+        let (f, s) = started()
+        var echoed = 0, stopped = 0
+        f.echo = { [unowned f] e in
+            let back: () -> Void = { echoed += 1; if f.send(e) { stopped += 1 } }
+            if later { f.soon(back) } else { back() }
+        }
+        for _ in 0..<3 { webCheck(f.send(wheel()), "戻る信号があっても目盛りを受け取る"); f.advance(0.1) }
+        f.advance(1)
+        webCheck(f.posts.map { $0.px } == [-7, -7, -6, -7, -7, -6, -7, -7, -6], "戻った信号で増減しない \(f.posts.map { $0.px })")
+        webCheck(echoed == 9 && stopped == 0, "戻った信号はすべて素通し \(echoed) \(stopped)")
+        webCheck(s.stats == .init(received: 3, sent: 9, pixels: 60, passed: 0, trimmed: 0) && s.state == .active && f.timers == 1, "戻った信号を数えない \(s.stats)")
+    }
+    // 途中で修飾キーが付いても、手前のアプリが変わっていても、印だけで自分の信号と分かる
+    let t = WebScrollTarget(app: FakeWeb.app, window: FakeWeb.window, display: FakeWeb.display, windowID: 77, frame: FakeWeb.frame)
+    guard let e = WebScrollDesktop.event(-7, t, CGPoint(x: 1200, y: 700)) else { webCheck(false, "信号の作成"); return }
+    e.flags = .maskCommand
+    let (f, s) = started()
+    f.front = 1
+    webCheck(WebScrollInput.classify(e) == .own && !f.send(e) && s.stats == .init(), "印を最初に見る")
+
+    // 印のないほかの信号は変えずに通し、何も送らない
+    let (g, u) = started()
+    let pixel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0)!
+    pixel.flags = []
+    let side = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: 0, wheel2: 1, wheel3: 0)!
+    side.flags = []
+    for other in [pixel, side, wheel(-1) { $0.flags = .maskShift }] { webCheck(!g.send(other), "ほかの入力は素通し") }
+    g.advance(1)
+    webCheck(g.posts.isEmpty && u.stats.passed == 3 && u.stats.received == 0 && u.state == .active, "ほかの入力で何も送らない")
 }
 
 private func markerTests() {

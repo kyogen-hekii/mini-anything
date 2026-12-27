@@ -1,6 +1,6 @@
 import AppKit
 
-/// Webスクロールの実機側。受信（イベントタップ）は動作中だけ作り、送出は登録したプロセスだけへ行う。
+/// Webスクロールの実機側。受信（イベントタップ）は動作中だけ作り、送出は登録した窓が手前でポインタの下にあるときだけ行う。
 final class WebScrollDesktop: WebScrollBackend {
     private static let axTimeout: Float = 0.3
     private let control: DesktopControl
@@ -128,22 +128,25 @@ final class WebScrollDesktop: WebScrollBackend {
 
     // MARK: 送出
 
-    /// 加速のかからないpx単位の信号。自分の印をつけ、受信側で必ず無視する。
+    /// 加速のかからないpx単位の信号。自分の印をつけ、受信側で必ず無視する。届け先の窓は書き込まず、窓サーバに決めさせる。
     static func event(_ pixels: Int, _ t: WebScrollTarget, _ p: CGPoint) -> CGEvent? {
         guard pixels != 0, let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                           wheel1: Int32(clamping: pixels), wheel2: 0, wheel3: 0) else { return nil }
+                                           wheel1: Int32(clamping: pixels), wheel2: 0, wheel3: 0),
+              e.getIntegerValueField(.scrollWheelEventIsContinuous) == 1,
+              e.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == Int64(pixels) else { return nil }
         e.location = p
         e.flags = []
         e.setIntegerValueField(.eventSourceUserData, value: DesktopControl.mark)
-        e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(t.windowID))
-        e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(t.windowID))
         return e
     }
 
+    /// 通常のホイールと同じ経路へ流すため、宛先は窓サーバがポインタの位置で決める。
+    /// 別の窓へ漏らさないよう、送る直前に対象をもう一度確かめ、1つでも違えば送らない（手前の窓は直近のprobeで確認済み）。
     func post(_ pixels: Int, to t: WebScrollTarget, at p: CGPoint) -> Bool {
-        guard t.app.pid > 0, t.app.pid != getpid(), WorkspaceDesktop.processStart(t.app.pid) == t.app.started,
-              let e = Self.event(pixels, t, p) else { return false }
-        e.postToPid(t.app.pid)
+        guard t.app.pid > 0, t.app.pid != getpid(), let e = Self.event(pixels, t, p),
+              WorkspaceDesktop.processStart(t.app.pid) == t.app.started, t.covers(p, hit(p)),
+              !modifiersDown(), frontPID() == t.app.pid, pointer() == p else { return false }
+        e.post(tap: .cgSessionEventTap)
         return true
     }
 
