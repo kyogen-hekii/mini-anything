@@ -1,8 +1,10 @@
 import CoreGraphics
 import Foundation
 
-// Webスクロール（Desk 2.2・任意・起動時は必ずオフ）の規約と状態。実機の操作はWebScrollBackendに分離し、ここは実機なしで試験できる。
-// 対象は「⌃⌥⇧2で切替に成功した、登録済みChromeの窓」だけ。確認できない信号は必ずそのまま通す。
+// Web＋Claude Desktopの読み取りスクロール（Desk 2.2でWeb、2.3でClaudeを追加・任意・起動時は必ずオフ）の規約と状態。
+// 実機の操作はWebScrollBackendに分離し、ここは実機なしで試験できる。
+// 対象は「⌃⌥⇧2で切替に成功した登録済みChromeの窓」か「⌃⌥⇧Tで切替に成功した登録済みClaude Desktopの窓」の、どちらか1つだけ。
+// Rexとほかの窓は対象にしない。確認できない信号は必ずそのまま通す。
 
 /// ポインタの下にある通常層の窓
 struct WebScrollHit: Equatable {
@@ -18,6 +20,8 @@ struct WebScrollTarget {
     let windowID: CGWindowID
     /// AX／CG座標（主画面の左上基準）
     let frame: CGRect
+    /// 切り替えた枠。帯の種類を決める（.webか.claudeだけ）
+    var kind = WorkspaceKind.web
 
     /// ポインタの真下が、登録した窓そのもの（番号・所有プロセス・位置と大きさ）か
     func covers(_ p: CGPoint, _ hit: WebScrollHit?) -> Bool {
@@ -52,7 +56,7 @@ enum WebScrollInput: Equatable {
 }
 
 enum WebScrollStop: Equatable {
-    case off, command, focus, window, screen, unresponsive, tap, idle, ambiguous, smoothing, ineligible
+    case off, command, focus, window, screen, unresponsive, tap, idle, ambiguous, smoothing, ineligible, disabled
 
     var message: String {
         switch self {
@@ -64,9 +68,10 @@ enum WebScrollStop: Equatable {
         case .unresponsive: return "窓の状態を確認できないため停止しました"
         case .tap: return "ホイールの受信を続けられないため停止しました（アクセシビリティの許可を確認してください）"
         case .idle: return "10分間使われなかったため停止しました"
-        case .ambiguous: return "登録した窓を1つに特定できないため開始しません（同じ位置に重なったChromeの窓を動かしてください）"
+        case .ambiguous: return "登録した窓を1つに特定できないため開始しません（同じ位置に重なった同じアプリの窓を動かしてください）"
         case .smoothing: return "「縦ホイール平滑化」がオンのため開始しません"
-        case .ineligible: return "2560×1440の画面に配置した登録済みChromeの窓ではないため開始しません"
+        case .ineligible: return "2560×1440の画面に配置した登録済みのWebかClaudeの窓ではないため開始しません"
+        case .disabled: return "「Claude窓」をオフにしたため停止しました"
         }
     }
 }
@@ -81,8 +86,8 @@ protocol WebScrollBackend: AnyObject {
     func soon(_ block: @escaping () -> Void)
 
     var isSmoothing: Bool { get }
-    /// 切替に成功した窓の、配置先と窓番号。1つに決まらなければnil
-    func locate(_ app: WorkspaceApp, _ display: WorkspaceDisplay) -> (windowID: CGWindowID, frame: CGRect)?
+    /// 切替に成功した窓の、その枠（kind）の配置先と窓番号。1つに決まらなければnil
+    func locate(_ kind: WorkspaceKind, _ app: WorkspaceApp, _ display: WorkspaceDisplay) -> (windowID: CGWindowID, frame: CGRect)?
     func isConnected(_ display: WorkspaceDisplay) -> Bool
 
     /// ここから4つは受信中にも呼ぶため、対象アプリの応答を待つ処理を入れない
@@ -106,7 +111,7 @@ protocol WebScrollBackend: AnyObject {
 }
 
 final class WebScrollSession {
-    /// off=チェックなし, waiting=⌃⌥⇧2待ち, checking=最初の確認中, active=動作中（帯を表示）, paused=確認が途切れ素通し中
+    /// off=チェックなし, waiting=⌃⌥⇧2か⌃⌥⇧T待ち, checking=最初の確認中, active=動作中（帯を表示）, paused=確認が途切れ素通し中
     enum State: Equatable { case off, waiting, checking, active, paused }
 
     struct Stats: Equatable { var received = 0, sent = 0, pixels = 0, passed = 0, trimmed = 0 }
@@ -120,9 +125,30 @@ final class WebScrollSession {
     static let giveUp = 2.0
     static let pendingLife = 0.25 // 処理が詰まったとき、古い分を後から動かさない
     static let idleLimit = 600.0
-    /// iPadが読み取る帯。3ビットRGBで8マス（シアン・マゼンタ・黄・青・赤・緑・マゼンタ・シアン）
+    /// iPadが読み取るWebの帯。3ビットRGBで8マス（シアン・マゼンタ・黄・青・赤・緑・マゼンタ・シアン）
     static let cells = [3, 5, 6, 1, 4, 2, 5, 3]
     static let markerRect = CGRect(x: 1456, y: 32, width: 128, height: 16)
+    /// Claudeの帯（黄・緑・赤・シアン・マゼンタ・青・緑・黄）。Claudeの枠（x=758〜1802）の左外に出し、本文に重ねない
+    static let claudeCells = [6, 2, 4, 3, 5, 1, 2, 6]
+    static let claudeMarkerRect = CGRect(x: 600, y: 32, width: 128, height: 16)
+
+    /// 枠ごとの帯。対象にしない枠はnil
+    static func marker(_ kind: WorkspaceKind) -> (rect: CGRect, cells: [Int])? {
+        switch kind {
+        case .web: return (markerRect, cells)
+        case .claude: return (claudeMarkerRect, claudeCells)
+        case .rex: return nil
+        }
+    }
+
+    /// 枠とアプリの組が正しいか。バンドルIDの完全一致だけで判定し、Rexは常に対象外
+    static func supports(_ kind: WorkspaceKind, _ bundleID: String) -> Bool {
+        switch kind {
+        case .web: return DesktopControl.padChromeIDs.contains(bundleID)
+        case .claude: return bundleID == WorkspaceKind.claudeBundleID
+        case .rex: return false
+        }
+    }
 
     private let backend: WebScrollBackend
     private(set) var state = State.off
@@ -145,7 +171,7 @@ final class WebScrollSession {
 
     // MARK: オン・オフ
 
-    /// 使う許可だけを与える。信号の受信は、Webへの切替に成功するまで始めない。
+    /// 使う許可だけを与える。信号の受信は、WebかClaudeへの切替に成功するまで始めない。
     func enable() {
         guard state == .off else { return }
         stats = Stats(); lastStop = nil
@@ -162,19 +188,32 @@ final class WebScrollSession {
         end(why, then: .waiting)
     }
 
-    /// Webへの切替に成功した直後だけ呼ぶ。
-    func arm(_ app: WorkspaceApp, _ window: WorkspaceWindow, _ display: WorkspaceDisplay) {
+    /// 任意機能の変更後に呼ぶ。使えなくなった枠で動作中なら止める
+    func restrict(to features: WorkspaceFeatures) {
+        if let t = target, !features.allows(t.kind) { stop(.disabled) }
+    }
+
+    /// ワークスペースの操作の結果から始める。確認できた切替と同じ枠に登録した窓だけを使い、Rexやほかの操作、失敗では何もしない
+    func arm(after outcome: WorkspaceOutcome, in workspace: WorkspaceEngine) {
+        guard case .activated(let kind)? = outcome.ack, Self.marker(kind) != nil,
+              workspace.features.allows(kind), let e = workspace.entries[kind] else { return }
+        arm(e.app, e.window, e.display, as: kind)
+    }
+
+    /// WebかClaudeへの切替に成功した直後だけ呼ぶ。
+    func arm(_ app: WorkspaceApp, _ window: WorkspaceWindow, _ display: WorkspaceDisplay, as kind: WorkspaceKind = .web) {
         guard state != .off else { return }
         stop(.command)
         func no(_ why: WebScrollStop) { end(why, then: .waiting) }
-        guard DesktopControl.padChromeIDs.contains(app.bundleID), app.pid > 0, app.pid != getpid(),
+        guard Self.supports(kind, app.bundleID), app.pid > 0, app.pid != getpid(),
               display.frame.size == CGSize(width: 2560, height: 1440), backend.isConnected(display) else { no(.ineligible); return }
         guard !backend.isSmoothing else { no(.smoothing); return }
         guard backend.frontPID() == app.pid else { no(.focus); return }
-        guard let found = backend.locate(app, display) else { no(.ambiguous); return }
+        guard let found = backend.locate(kind, app, display) else { no(.ambiguous); return }
+        guard found.frame.size == DesktopControl.padTarget(kind.layout)?.size else { no(.ineligible); return }  // 別の枠の大きさなら使わない
         generation &+= 1
         let token = generation
-        target = WebScrollTarget(app: app, window: window, display: display, windowID: found.windowID, frame: found.frame)
+        target = WebScrollTarget(app: app, window: window, display: display, windowID: found.windowID, frame: found.frame, kind: kind)
         stats = Stats(); lastStop = nil; probing = false
         confirmed = backend.now(); lastUsed = confirmed
         guard backend.startTap(event: { [weak self] e in self?.consume(e) ?? false }, trouble: { [weak self] in
@@ -202,8 +241,8 @@ final class WebScrollSession {
     private func set(_ s: State) {
         if s != state {
             state = s
-            if s == .active, let t = target {
-                backend.showMarker(PadLayout.marker(local: Self.markerRect, screen: t.display.frame), Self.cells)
+            if s == .active, let t = target, let m = Self.marker(t.kind) {
+                backend.showMarker(PadLayout.marker(local: m.rect, screen: t.display.frame), m.cells)
             } else { backend.hideMarker() }
         }
         update()
@@ -301,9 +340,9 @@ final class WebScrollSession {
         case .off: return "○ オフ（通常のスクロール）"
         case .waiting:
             let why = lastStop.map { $0.message + "。" } ?? ""
-            return "○ 待機中: \(why)⌃⌥⇧2（Webへ切替）で始まります" + (stats.received > 0 ? "\n前回: " + count : "")
+            return "○ 待機中: \(why)⌃⌥⇧2（Webへ切替）か⌃⌥⇧T（Claudeへ切替）で始まります" + (stats.received > 0 ? "\n前回: " + count : "")
         case .checking: return "○ 確認中（まだ通常のスクロール）"
-        case .active: return "● 動作中（1目盛り\(Self.step)px）\n" + count
+        case .active: return "● 動作中（\(target?.kind.title ?? "")・1目盛り\(Self.step)px）\n" + count
         case .paused: return "○ 一時停止（窓の応答待ち・通常のスクロール）\n" + count
         }
     }

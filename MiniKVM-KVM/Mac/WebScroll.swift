@@ -1,6 +1,6 @@
 import AppKit
 
-/// Webスクロールの実機側。受信（イベントタップ）は動作中だけ作り、送出は登録した窓が手前でポインタの下にあるときだけ行う。
+/// 読み取りスクロール（Web＋Claude Desktop）の実機側。受信（イベントタップ）は動作中だけ作り、送出は登録した窓が手前でポインタの下にあるときだけ行う。
 final class WebScrollDesktop: WebScrollBackend {
     private static let axTimeout: Float = 0.3
     private let control: DesktopControl
@@ -34,8 +34,8 @@ final class WebScrollDesktop: WebScrollBackend {
     var isSmoothing: Bool { control.isSmoothing }
     func isConnected(_ display: WorkspaceDisplay) -> Bool { desk.isConnected(display) }
 
-    func locate(_ app: WorkspaceApp, _ display: WorkspaceDisplay) -> (windowID: CGWindowID, frame: CGRect)? {
-        guard let frame = desk.target(.web, on: display) else { return nil }
+    func locate(_ kind: WorkspaceKind, _ app: WorkspaceApp, _ display: WorkspaceDisplay) -> (windowID: CGWindowID, frame: CGRect)? {
+        guard let frame = desk.target(kind, on: display) else { return nil }
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let found = list.compactMap(DesktopControl.windowHit).filter { $0.pid == app.pid && DesktopControl.padEdgesMatch($0.frame, frame) }
         return found.count == 1 ? (found[0].windowID, frame) : nil

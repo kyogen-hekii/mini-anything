@@ -20,7 +20,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var wsOn = false
     let wsInfo = NSTextField(wrappingLabelWithString: "")
     var wsDetail: [NSView] = []
-    lazy var webScroll = WebScrollSession(WebScrollDesktop(control))  // 2.2（任意・起動時は必ずオフ）
+    lazy var webScroll = WebScrollSession(WebScrollDesktop(control))  // 2.2でWeb、2.3でClaude（任意・起動時は必ずオフ）
     let webInfo = NSTextField(wrappingLabelWithString: "")
     let padInfo = NSTextField(wrappingLabelWithString: "")
     var dec = FrameDecoder()
@@ -53,7 +53,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     lazy var claudeBox: NSButton = NSButton(checkboxWithTitle: "Claude窓（⌃⌥⇧T）", target: self, action: #selector(featureChanged))
     lazy var fontBox: NSButton = NSButton(checkboxWithTitle: "Rex文字サイズ（⌃⌥⇧Y/H）", target: self, action: #selector(featureChanged))
 
-    lazy var webBox: NSButton = NSButton(checkboxWithTitle: "Web読み取りスクロール（iPad用・1目盛り20px）", target: self, action: #selector(webChanged))
+    lazy var webBox: NSButton = NSButton(checkboxWithTitle: "Web＋Claude Desktop読み取りスクロール（1目盛り20px）", target: self, action: #selector(webChanged))
 
     func b(_ t: String, _ s: Selector) -> NSButton { let x = NSButton(title: t, target: self, action: s); x.controlSize = .large; return x }
     func label(_ s: String) -> NSTextField { let l = NSTextField(labelWithString: s); l.font = .boldSystemFont(ofSize: 14); return l }
@@ -100,7 +100,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for v in [draftSV, respSV] { v.setContentHuggingPriority(.init(1), for: .vertical) }
         draftSV.heightAnchor.constraint(equalTo: respSV.heightAnchor, multiplier: 0.45).isActive = true
         respSV.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
-        win.title = "MiniKVM Desk 2.2.1"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
+        win.title = "MiniKVM Desk 2.3.0"; win.delegate = self; win.isReleasedWhenClosed = false; win.isRestorable = false
         win.minSize = NSSize(width: 420, height: 720)
         if let v = NSScreen.main?.visibleFrame { win.setContentSize(NSSize(width: 520, height: min(940, v.height - 60))) }
         win.intercept = { [weak self] e in self?.handle(e) ?? false }
@@ -328,7 +328,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if !ok { pad.stop() }
         padOn = ok; padBox.state = ok ? .on : .off
-        if ok { showPad("MiniKVM Desk 2.2.1:iPad配置が使用可能です（⌃⌥⇧7=Artifact / 8=アプリ全体 / 9=元に戻す）。Deskを隠しても有効です", ok: true) }
+        if ok { showPad("MiniKVM Desk 2.3.0:iPad配置が使用可能です（⌃⌥⇧7=Artifact / 8=アプリ全体 / 9=元に戻す）。Deskを隠しても有効です", ok: true) }
         else { showPad("エラー: iPad配置ホットキー（⌃⌥⇧7/8/9）を登録できませんでした。他のアプリとの重複を確認し、チェックを入れ直して再試行してください", ok: false) }
     }
     func stopPad(_ m: String) { if padOn { pad.stop() }; padOn = false; padBox.state = .off; showPad(m, ok: true) }
@@ -382,6 +382,7 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let old = workspace.features, want = boxFeatures
         guard want != old else { showWorkspace(); return }
         if let e = workspace.update(want) { showWorkspace(e.message); return }
+        webScroll.restrict(to: want)  // Claudeをオフにしたら、Claudeの読み取りスクロールも止める
         // 有効中はキーを登録し直す。追加のキーが登録できなければ元の設定へ戻す
         if wsOn, !registerWorkspaceKeys() {
             let why = wsKeys.failure
@@ -436,8 +437,8 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         func reply(_ o: WorkspaceOutcome) {
             showWorkspace((o.ack != nil ? "ワークスペース: " : "ワークスペース エラー: ") + o.message)
             done(o.pad)
-            // 始めるのは、登録したChromeの窓への切替を確認できたときだけ
-            if o.ack == .activated(.web), let e = workspace.entries[.web] { webScroll.arm(e.app, e.window, e.display) }
+            // 始めるのは、登録したChromeかClaudeの窓への切替を確認できたときだけ
+            webScroll.arm(after: o, in: workspace)
         }
         func refuse(_ m: String) { reply(WorkspaceOutcome(ack: nil, message: m, screen: workspace.entries.values.first?.display.frame)) }
         guard let c = WorkspaceCommand(rawValue: id - 1) else { refuse("不明なコマンドです"); return }
@@ -447,8 +448,8 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { workspace.run(c, done: reply) }
     }
 
-    // Web読み取りスクロール（2.2）: 設定は保存せず、起動時は必ずオフ
-    static let webNote = "動作中は、登録したWebの窓の上で使うMacの段つきホイールも1目盛り20pxになります。トラックパッドと、ほかの窓は変わりません。"
+    // Web＋Claude Desktop読み取りスクロール（2.2／2.3）: 設定は保存せず、起動時は必ずオフ
+    static let webNote = "iPad用。動作中は、切り替えたWebかClaude Desktopの登録済みの窓の上で使うMacの段つきホイールも1目盛り20pxになります。トラックパッドと、Rexなどほかの窓は変わりません。"
     func setUpWebScroll() {
         webBox.toolTip = Self.webNote; webBox.setAccessibilityHelp(Self.webNote)
         webScroll.onUpdate = { [weak self] in self?.showWeb() }
@@ -470,13 +471,14 @@ final class MKDeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         webInfo.textColor = webScroll.state == .active ? .systemGreen : .labelColor
     }
     @objc func webChanged() {
-        guard webBox.state == .on else { webScroll.disable(); say("Web読み取りスクロールをオフにしました。通常のスクロールに戻りました"); return }
+        guard webBox.state == .on else { webScroll.disable(); say("Web＋Claude Desktop読み取りスクロールをオフにしました。通常のスクロールに戻りました"); return }
         guard AXIsProcessTrusted() else { webBox.state = .off; say(control.axGuide); return }
         let was = smoothOn
         if was { smoothOff(nil) }
         webScroll.enable()
-        say((was ? "縦ホイール平滑化を解除しました。" : "") + "Web読み取りスクロールを準備しました。"
-            + (wsOn ? "" : "ワークスペースを有効にしてChromeの窓を登録し、") + "⌃⌥⇧2でWebへ切り替えると始まります")
+        say((was ? "縦ホイール平滑化を解除しました。" : "") + "Web＋Claude Desktop読み取りスクロールを準備しました。"
+            + (wsOn ? "" : "ワークスペースを有効にして窓を登録し、") + "⌃⌥⇧2でWeb、⌃⌥⇧TでClaudeへ切り替えると始まります"
+            + (workspace.features.claude ? "" : "（Claudeは「Claude窓」をオンにしてから）"))
     }
 
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { win.makeKeyAndOrderFront(nil); return true }
