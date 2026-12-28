@@ -1,0 +1,48 @@
+{
+  "alphabet": "ABDEFGILMNOPSVXZ",
+  "prefix": "Q",
+  "modifiers": ["control", "option", "shift"],
+  "nibbles": ["op", "role", "xHi", "xMid", "xLo", "yHi", "yMid", "yLo", "checksum"],
+  "checksum": "c=0; for each of the 8 nibbles n in order: c=((c<<1)&15)^((c&8)?3:0)^n; send c",
+  "maxElapsedMs": 1700,
+  "valid": [
+    {"action": "tap",      "op": 0, "role": 1, "x": 0,    "y": 0,    "keys": "QABAAAAAAS"},
+    {"action": "tap",      "op": 0, "role": 1, "x": 1439, "y": 1975, "keys": "QABGNZLPLG"},
+    {"action": "tap",      "op": 0, "role": 2, "x": 720,  "y": 988,  "keys": "QADDVAEVSO"},
+    {"action": "right",    "op": 1, "role": 3, "x": 100,  "y": 200,  "keys": "QBEAIFASME"},
+    {"action": "up",       "op": 2, "role": 1, "x": 720,  "y": 988,  "keys": "QDBDVAEVSM"},
+    {"action": "down",     "op": 3, "role": 2, "x": 1,    "y": 1,    "keys": "QEDAABAABS"},
+    {"action": "fastUp",   "op": 4, "role": 3, "x": 1000, "y": 1500, "keys": "QFEEXMGVSM"},
+    {"action": "fastDown", "op": 5, "role": 1, "x": 273,  "y": 273,  "keys": "QGBBBBBBBL"},
+    {"action": "rex",      "op": 6, "role": 2, "x": 0,    "y": 0,    "keys": "QIDAAAAAAF"},
+    {"action": "web",      "op": 7, "role": 1, "x": 0,    "y": 0,    "keys": "QLBAAAAAAM"},
+    {"action": "claude",   "op": 8, "role": 1, "x": 0,    "y": 0,    "keys": "QMBAAAAAAP"},
+    {"action": "stop",     "op": 9, "role": 1, "x": 0,    "y": 0,    "keys": "QNBAAAAAAA"},
+    {"action": "stop",     "op": 9, "role": 2, "x": 0,    "y": 0,    "keys": "QNDAAAAAAL"},
+    {"action": "stop",     "op": 9, "role": 3, "x": 0,    "y": 0,    "keys": "QNEAAAAAAP"}
+  ],
+  "reject": [
+    {"why": "checksum of 0.1 links",         "shownRole": 1, "keys": "QABAAAAAAD"},
+    {"why": "role differs from shown role",  "shownRole": 1, "keys": "QADAAAAAAP"},
+    {"why": "stop with a different role",    "shownRole": 1, "keys": "QNDAAAAAAL"},
+    {"why": "role 0 is never sent",          "shownRole": 1, "keys": "QAAAAAAAAA"},
+    {"why": "x is 1440",                     "shownRole": 1, "keys": "QABGOAAAAS"},
+    {"why": "y is 1976",                     "shownRole": 1, "keys": "QABAAALPMX"},
+    {"why": "opcode 13",                     "shownRole": 1, "keys": "QVBAAAAAAO"},
+    {"why": "opcode 14",                     "shownRole": 1, "keys": "QXBAAAAAAF"},
+    {"why": "opcode 15",                     "shownRole": 1, "keys": "QZBAAAAAAZ"},
+    {"why": "switch with x=1",               "shownRole": 1, "keys": "QIBAABAAAP"},
+    {"why": "nine keys only",                "shownRole": 1, "keys": "QABAAAAAA"},
+    {"why": "no prefix",                     "shownRole": 1, "keys": "ABAAAAAAS"},
+    {"why": "text begin alone",              "shownRole": 1, "keys": "QOBABAAFBF"},
+    {"why": "tap during a role transition",  "shownRole": 0, "keys": "QABAAAAAAS"},
+    {"why": "switch during a transition",    "shownRole": 0, "keys": "QIDAAAAAAF"}
+  ],
+  "acceptDuringTransition": [
+    {"action": "stop", "shownRole": 0, "keys": "QNBAAAAAAA"},
+    {"action": "stop", "shownRole": 0, "keys": "QNEAAAAAAP"}
+  ],
+  "text": [
+    {"role": 1, "text": "あ𠮷A", "packets": ["QOBAENEDSP", "QPBAAEAFDF", "QPBADAPPLP", "QPBAAAAFBS", "QSBAENEDSF"]}
+  ]
+}

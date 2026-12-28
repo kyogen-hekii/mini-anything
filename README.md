@@ -1,5 +1,11 @@
 ﻿# mini-anything
 
+## [MiniKVM Portrait 0.2.0（Mac版）](MiniKVM-Portrait-Mac/はじめに.md)
+
+iPad miniの縦画面でRex、Chrome、Claude Desktopのウィンドウを切り替える試用版です。Macアプリとソースを収録しています。
+
+iPadからの操作には別配布の0.2.0用ブックマークが必要です。このリポジトリの旧版（0.1.0）用ブックマークは閲覧専用です。
+
 ## [MiniKVM Portrait Lab 0.1.0](MiniKVM-Portrait-Lab/はじめに.md)
 
 Macの縦長画面を横向きに転送し、iPadで縦に戻す試作です。[比較デモ](MiniKVM-Portrait-Lab/Compare.html)をダウンロードしてブラウザで開くと、変換前後の文字を見比べられます。

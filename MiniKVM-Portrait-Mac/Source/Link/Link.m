@@ -1,0 +1,228 @@
+// Link: decodes KVM shortcut packets (control+option+shift + Q and 16 letters).
+// Uses explicit Carbon hot keys only while started. No event tap, no key monitor, no logging.
+// Main thread only. After start, actions flow once setRole: is given 1..3.
+// A verified text transfer arrives as one action, "text:" + the text, with x = y = 0.
+#import "LinkInternal.h"
+#import "../Compose/Text.h"
+
+static const char kLetters[] = "ABDEFGILMNOPSVXZQ"; // index = nibble, last = prefix
+static const UInt32 kCodes[MKLinkKeyCount] = {
+    kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F, kVK_ANSI_G, kVK_ANSI_I, kVK_ANSI_L,
+    kVK_ANSI_M, kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_S, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Z,
+    kVK_ANSI_Q
+};
+static const UInt32 kModifiers = controlKey | optionKey | shiftKey;
+static const UInt32 kModifierMask = cmdKey | controlKey | optionKey | shiftKey;
+static const OSType kSignature = 'MKLK';
+static const NSTimeInterval kMaxElapsed = 1.7 + 1e-6; // exactly 1700 ms still counts
+enum { kNibbles = 8, kMaxX = 1439, kMaxY = 1975, kMaxField = 4095 };
+enum { kOpSwitch = 6, kOpStop = 9, kOpTextBegin = 10, kOpTextFinish = 12 };
+
+NSString *MKLinkActionName(int op) {
+    static NSString *const names[] = {
+        @"tap", @"right", @"up", @"down", @"fastUp", @"fastDown", @"rex", @"web", @"claude", @"stop"
+    };
+    return op >= 0 && op <= kOpStop ? names[op] : nil;
+}
+
+int MKLinkKeyForLetter(unichar letter) {
+    for (int i = 0; i < MKLinkKeyCount; i++) if (kLetters[i] == letter) return i;
+    return -1;
+}
+
+// Any one changed nibble, including the check itself, is always detected.
+static int Check(const int *n) {
+    int c = 0;
+    for (int i = 0; i < kNibbles; i++) c = ((c << 1) & 15) ^ ((c & 8) ? 3 : 0) ^ n[i];
+    return c;
+}
+
+static BOOL ValidFields(int op, int role, int x, int y) {
+    if (op < 0 || op > kOpTextFinish || role < 1 || role > 3 || x < 0 || y < 0) return NO;
+    if (op >= kOpTextBegin) return x <= kMaxField && y <= kMaxField; // MKText validates the payload
+    if (x > kMaxX || y > kMaxY) return NO;
+    return op < kOpSwitch || (x == 0 && y == 0);
+}
+
+NSString *MKLinkEncode(int op, int role, int x, int y) {
+    if (!ValidFields(op, role, x, y)) return nil;
+    int n[kNibbles] = { op, role, x >> 8, (x >> 4) & 15, x & 15, y >> 8, (y >> 4) & 15, y & 15 };
+    char s[kNibbles + 3] = { 'Q' };
+    for (int i = 0; i < kNibbles; i++) s[i + 1] = kLetters[n[i]];
+    s[kNibbles + 1] = kLetters[Check(n)];
+    return @(s);
+}
+
+@implementation MKLinkParser {
+    int _digits[kNibbles + 1];
+    int _count;                 // -1 idle, else nibbles received
+    uint32_t _held;             // keys down since the last Q, filters auto repeat
+    NSTimeInterval _start, _last;
+}
+- (instancetype)init {
+    if ((self = [super init])) _count = -1;
+    return self;
+}
+- (void)reset {
+    _count = -1;
+    memset(_digits, 0, sizeof _digits); // may hold part of a text symbol
+}
+- (void)release:(int)key {
+    if (key >= 0 && key < MKLinkPrefix) _held &= ~(1u << key);
+}
+- (BOOL)press:(int)key time:(NSTimeInterval)t now:(NSTimeInterval)now packet:(MKLinkPacket *)packet {
+    if (key == MKLinkPrefix) {
+        // Packets are sent serially, so a new Q also recovers from any lost key up.
+        _count = 0; _held = 0; _start = _last = t;
+        if (!(now >= t && now - t <= kMaxElapsed)) _count = -1;
+        return NO;
+    }
+    if (key < 0 || key > MKLinkPrefix || _count < 0) return NO;
+    if (!(t >= _last && now >= t && now - _start <= kMaxElapsed)) { _count = -1; return NO; }
+    if (_held & (1u << key)) return NO;
+    _held |= 1u << key;
+    _last = t;
+    _digits[_count++] = key;
+    if (_count <= kNibbles) return NO;
+    _count = -1;
+    const int *d = _digits;
+    if (d[kNibbles] != Check(d)) return NO;
+    MKLinkPacket p = { d[0], d[1], d[2] << 8 | d[3] << 4 | d[4], d[5] << 8 | d[6] << 4 | d[7], _start };
+    if (!ValidFields(p.op, p.role, p.x, p.y)) return NO;
+    if (packet) *packet = p;
+    return YES;
+}
+@end
+
+static OSStatus RealInstall(EventHandlerUPP h, ItemCount n, const EventTypeSpec *types, EventHandlerRef *out) {
+    return InstallEventHandler(GetEventDispatcherTarget(), h, n, types, NULL, out);
+}
+static OSStatus RealAdd(UInt32 code, UInt32 mods, EventHotKeyID ident, OptionBits options, EventHotKeyRef *out) {
+    return RegisterEventHotKey(code, mods, ident, GetEventDispatcherTarget(), options, out);
+}
+
+// The handler finds its link here instead of through userData, so it can never see a freed object.
+static __weak MKLink *gActive;
+static UInt32 gSession;
+
+@interface MKLink ()
+- (void)key:(int)key down:(BOOL)down time:(NSTimeInterval)t;
+- (BOOL)ownsSession:(UInt32)session;
+@end
+
+static OSStatus OnHotKey(EventHandlerCallRef next, EventRef event, void *context) {
+    (void)next; (void)context;
+    EventHotKeyID ident = { 0, 0 };
+    OSStatus status = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
+                                        sizeof ident, NULL, &ident);
+    if (status != noErr || ident.signature != kSignature) return eventNotHandledErr;
+    MKLink *link = gActive;
+    if (![link ownsSession:ident.id >> 8]) return noErr; // late event from a stopped session
+    [link key:(int)(ident.id & 255) down:GetEventKind(event) == kEventHotKeyPressed time:GetEventTime(event)];
+    return noErr;
+}
+
+@implementation MKLink {
+    MKLinkOps _ops;
+    MKLinkParser *_parser;
+    MKText *_text;
+    void (^_handler)(NSString *, int, int);
+    EventHandlerRef _eventHandler;
+    EventHotKeyRef _keys[MKLinkKeyCount];
+    UInt32 _session;
+    int _role;
+    NSTimeInterval _roleTime;
+}
+
+- (instancetype)init {
+    return [self initWithOps:(MKLinkOps){ RealInstall, RemoveEventHandler, RealAdd, UnregisterEventHotKey,
+                                          CopySymbolicHotKeys, GetCurrentEventTime }];
+}
+- (instancetype)initWithOps:(MKLinkOps)ops {
+    if ((self = [super init])) { _ops = ops; _parser = [MKLinkParser new]; _text = [MKText new]; }
+    return self;
+}
+- (void)dealloc { [self resetInput]; [self teardown]; }
+
+- (void)resetInput { [_parser reset]; [_text reset]; }
+
+- (void)teardown {
+    for (int i = 0; i < MKLinkKeyCount; i++) {
+        if (_keys[i]) _ops.drop(_keys[i]);
+        _keys[i] = NULL;
+    }
+    if (_eventHandler) _ops.remove(_eventHandler);
+    _eventHandler = NULL;
+}
+
+// System shortcuts do not make RegisterEventHotKey fail, so check them separately. Unknown means refuse.
+- (BOOL)systemShortcutsAreClear {
+    CFArrayRef raw = NULL;
+    if (_ops.symbolic(&raw) != noErr || !raw) return NO;
+    for (NSDictionary *item in CFBridgingRelease(raw)) {
+        if (![item[(__bridge id)kHISymbolicHotKeyEnabled] boolValue]) continue;
+        NSNumber *code = item[(__bridge id)kHISymbolicHotKeyCode];
+        UInt32 mods = [item[(__bridge id)kHISymbolicHotKeyModifiers] unsignedIntValue];
+        if (!code || (mods & kModifierMask) != kModifiers) continue;
+        for (int i = 0; i < MKLinkKeyCount; i++) if (code.unsignedIntValue == kCodes[i]) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)start:(void (^)(NSString *, int, int))handler {
+    if (!NSThread.isMainThread || !handler || _handler || gActive) return NO;
+    if (![self systemShortcutsAreClear]) return NO;
+    const EventTypeSpec types[] = {
+        { kEventClassKeyboard, kEventHotKeyPressed }, { kEventClassKeyboard, kEventHotKeyReleased }
+    };
+    BOOL ok = _ops.install(OnHotKey, 2, types, &_eventHandler) == noErr && _eventHandler;
+    gSession = (gSession + 1) & 0xFFFFFF;
+    _session = gSession;
+    for (int i = 0; ok && i < MKLinkKeyCount; i++) {
+        EventHotKeyID ident = { kSignature, _session << 8 | (UInt32)i };
+        ok = _ops.add(kCodes[i], kModifiers, ident, kEventHotKeyExclusive, &_keys[i]) == noErr && _keys[i];
+    }
+    if (!ok) { [self teardown]; return NO; }
+    [self resetInput];
+    _roleTime = _ops.now();
+    _handler = [handler copy];
+    gActive = self;
+    return YES;
+}
+
+- (void)setRole:(int)role {
+    _role = role >= 1 && role <= 3 ? role : 0;
+    _roleTime = _ops.now();
+    [self resetInput];
+}
+
+- (void)stop {
+    if (gActive == self) gActive = nil;
+    _handler = nil;
+    _role = 0;
+    [self resetInput];
+    [self teardown];
+}
+
+- (BOOL)ownsSession:(UInt32)session { return _handler && session == _session; }
+
+- (void)key:(int)key down:(BOOL)down time:(NSTimeInterval)t {
+    if (!down) { [_parser release:key]; return; }
+    MKLinkPacket p;
+    NSTimeInterval now = _ops.now();
+    if (![_parser press:key time:MIN(t, now) now:now packet:&p]) return;
+    BOOL accepted = _role ? p.role == _role : p.op == kOpStop;
+    if (p.op != kOpStop && p.start < _roleTime) accepted = NO; // aimed at the screen before this role was ready
+    NSString *action = nil;
+    if (accepted && p.op >= kOpTextBegin) {
+        NSString *text = [_text take:p.op x:p.x y:p.y role:p.role time:now]; // nil until complete and verified
+        if (text) action = [@"text:" stringByAppendingString:text];
+        p.x = p.y = 0;
+    } else {
+        [_text reset]; // anything else, even when refused, ends a partial text
+        if (accepted) action = MKLinkActionName(p.op);
+    }
+    void (^handler)(NSString *, int, int) = _handler;
+    if (handler && action) handler(action, p.x, p.y); // may stop or release self: touch nothing after this
+}
+@end

@@ -1,0 +1,340 @@
+// Offline tests. FakeWorld replaces every AX, capture and event-posting call; nothing real is touched.
+#import "Hub.m"
+
+static int gFail, gCount;
+#define CHECK(ok, name) do { BOOL pass = (ok); gCount++; if (!pass) gFail++; printf("%s %s\n", pass ? "ok  " : "FAIL", name); } while (0)
+
+static void Spin(double s) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; }
+
+static CGImageRef Solid(size_t w, size_t h) CF_RETURNS_RETAINED;
+static CGImageRef Solid(size_t w, size_t h) {
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, w * 4, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    CGContextSetRGBFillColor(c, 1, 0, 0, 1);
+    CGContextFillRect(c, CGRectMake(0, 0, w, h));
+    CGImageRef i = CGBitmapContextCreateImage(c);
+    CGContextRelease(c);
+    return i;
+}
+
+static int Red(CGImageRef image, int x, int y) { // top-left origin
+    NSData *d = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(image)));
+    return ((const uint8_t *)d.bytes)[y * CGImageGetBytesPerRow(image) + x * 4 + 2];
+}
+
+@interface FakeWorld : MKWorld
+@property CGRect now;
+@property CGFloat minWidth;
+@property int focusValue, raises, captures, ends;
+@property BOOL covered, gone, captureFails;
+@property NSString *block;
+@property (copy) void (^image)(CGImageRef);
+@property NSMutableArray *events;
+@property BOOL strict; // run the real attach:, which must refuse before any AX call
+@property NSRunningApplication *process;
+@end
+@implementation FakeWorld
+- (instancetype)init {
+    if ((self = [super init])) { _now = CGRectMake(50, 60, 900, 700); _focusValue = 1; _events = [NSMutableArray array]; }
+    return self;
+}
+- (CGWindowID)wid { return 77; }
+- (NSString *)blocked { return _block; }
+- (NSArray<NSDictionary *> *)choices { return @[]; }
+- (NSString *)attach:(NSDictionary *)choice { return _strict ? [super attach:choice] : nil; }
+- (NSRunningApplication *)running:(pid_t)pid { return _process; }
+- (BOOL)axFrame:(CGRect *)out { *out = _now; return !_gone; }
+- (BOOL)cgFrame:(CGRect *)out { *out = _now; return !_gone; }
+- (void)setFrame:(CGRect)r { r.size.width = fmax(r.size.width, _minWidth); _now = r; }
+- (void)raise { _raises++; }
+- (BOOL)frontmost { return _focusValue == 1; }
+- (int)focus { return _focusValue; }
+- (BOOL)clearAt:(CGPoint)p { return !_covered; }
+- (void)post:(CGEventRef)e { [_events addObject:CFBridgingRelease(CGEventCreateCopy(e))]; }
+- (void)capture:(void (^)(CGImageRef))image fail:(void (^)(NSString *))fail {
+    _captures++;
+    if (_captureFails) { fail(@"x"); return; }
+    self.image = image;
+    CGImageRef i = Solid((size_t)_now.size.width * 2, (size_t)_now.size.height * 2);
+    image(i);
+    CGImageRelease(i);
+}
+- (void)endCapture { _ends++; }
+@end
+
+static const CGRect kOriginal = {{50, 60}, {900, 700}};
+static int gFrames, gErrors;
+static NSString *gQuality;
+
+// Stands in for NSRunningApplication. The PID is above the system maximum, so it can never be a real process.
+static const pid_t kPID = 4000000;
+@interface FakeApp : NSObject
+@property NSString *bundleIdentifier, *localizedName;
+@property NSApplicationActivationPolicy activationPolicy;
+@property pid_t processIdentifier;
+@property (getter=isTerminated) BOOL terminated;
+@property (getter=isHidden) BOOL hidden;
+@end
+@implementation FakeApp
+@end
+
+static FakeApp *Fake(NSString *bundle, NSString *name) {
+    FakeApp *a = [FakeApp new];
+    a.bundleIdentifier = bundle;
+    a.localizedName = name;
+    a.processIdentifier = kPID;
+    return a;
+}
+
+static NSRunningApplication *Run(FakeApp *a) { return (NSRunningApplication *)(id)a; }
+
+static CMSampleBufferRef Sample(uint8_t red, SCFrameStatus status) CF_RETURNS_RETAINED;
+static CMSampleBufferRef Sample(uint8_t red, SCFrameStatus status) {
+    CVPixelBufferRef px = NULL;
+    CVPixelBufferCreate(NULL, 64, 64, kCVPixelFormatType_32BGRA, NULL, &px);
+    CVPixelBufferLockBaseAddress(px, 0);
+    uint8_t *base = CVPixelBufferGetBaseAddress(px);
+    for (size_t y = 0; y < 64; y++) for (size_t x = 0; x < 64; x++) {
+        uint8_t *q = base + y * CVPixelBufferGetBytesPerRow(px) + x * 4;
+        q[0] = q[1] = 0; q[2] = red; q[3] = 255;
+    }
+    CVPixelBufferUnlockBaseAddress(px, 0);
+    CMVideoFormatDescriptionRef format = NULL;
+    CMVideoFormatDescriptionCreateForImageBuffer(NULL, px, &format);
+    CMSampleTimingInfo time = {kCMTimeInvalid, kCMTimeZero, kCMTimeInvalid};
+    CMSampleBufferRef sample = NULL;
+    CMSampleBufferCreateReadyWithImageBuffer(NULL, px, format, &time, &sample);
+    CFMutableDictionaryRef info = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(CMSampleBufferGetSampleAttachmentsArray(sample, true), 0);
+    CFDictionarySetValue(info, (__bridge const void *)SCStreamFrameInfoStatus, (__bridge const void *)@(status));
+    CFRelease(format);
+    CVPixelBufferRelease(px);
+    return sample;
+}
+
+static void Push(MKSink *sink, uint8_t red, SCFrameStatus status) {
+    SCStream *none = nil;
+    CMSampleBufferRef s = Sample(red, status);
+    [sink stream:none didOutputSampleBuffer:s ofType:SCStreamOutputTypeScreen];
+    CFRelease(s);
+}
+
+static void TestIdentity(void) {
+    NSString *rexID = @"org.example.rex";
+    CHECK(MKRole(rexID, @"Rex", YES) == 1, "role: Rex by exact name");
+    CHECK(!MKRole(rexID, @"rex", YES) && !MKRole(rexID, @"Rex ", YES) && !MKRole(rexID, @"Rex Helper", YES) && !MKRole(rexID, nil, YES), "role: near names rejected");
+    CHECK(!MKRole(nil, @"Rex", YES) && !MKRole(@"", @"Rex", YES), "role: Rex without identifier rejected");
+    CHECK(!MKRole(rexID, @"Rex", NO) && !MKRole(@"com.google.Chrome", @"Google Chrome", NO) && !MKRole(kMKClaudeID, @"Claude", NO), "role: only regular apps");
+    BOOL chrome = YES;
+    for (NSString *b in @[@"com.google.Chrome", @"com.google.Chrome.beta", @"com.google.Chrome.canary", @"com.google.Chrome.dev"])
+        chrome = chrome && MKRole(b, @"Google Chrome", YES) == 2 && MKRole(b, @"Rex", YES) == 2;
+    CHECK(chrome, "role: four Chrome variants, never Rex");
+    CHECK(!MKRole(@"com.google.Chrome.app.abcdef", @"Rex", YES) && !MKRole(@"com.google.ChromeX", @"Rex", YES) &&
+          !MKRole(@"com.google.chrome", @"Rex", YES), "role: other Chrome identifiers named Rex rejected");
+    CHECK(MKRole(kMKClaudeID, @"Rex", YES) == 3 && MKRole(kMKClaudeID, nil, YES) == 3, "role: Claude by exact identifier");
+    CHECK(!MKRole(@"com.anthropic.claudefordesktop.helper", @"Claude", YES) && !MKRole(rexID, @"Claude", YES) &&
+          !MKRole(rexID, @"Google Chrome", YES) && !MKRole(@"com.anthropic.ClaudeForDesktop", @"Rex", YES), "role: look-alikes rejected");
+
+    FakeApp *rex = Fake(rexID, @"Rex"), *hidden = Fake(rexID, @"Rex"), *quit = Fake(rexID, @"Rex"), *agent = Fake(rexID, @"Rex");
+    hidden.hidden = YES;
+    quit.terminated = YES;
+    agent.activationPolicy = NSApplicationActivationPolicyAccessory;
+    FakeApp *web = Fake(@"com.google.Chrome.app.abcdef", @"Rex"), *beta = Fake(@"com.google.Chrome.beta", @"Google Chrome Beta");
+    FakeApp *claude = Fake(kMKClaudeID, @"Claude"), *other = Fake(@"com.apple.finder", @"Finder");
+    NSArray *apps = @[other, claude, web, hidden, beta, quit, agent, rex];
+    CHECK([MKCandidates(apps, 1) isEqual:@[rex]] && [MKCandidates(apps, 2) isEqual:@[beta]] && [MKCandidates(apps, 3) isEqual:@[claude]] &&
+          MKCandidates(apps, 0).count == 0 && MKCandidates(apps, 4).count == 0, "candidates: one app per role, rest dropped");
+
+    NSDictionary *pick = MKChoice(1, @"t", kPID, 77, rexID);
+    CHECK([pick[@"bundleID"] isEqual:rexID] && [pick[@"pid"] intValue] == kPID && [pick[@"wid"] unsignedIntValue] == 77, "choice: identifier, PID and window pinned");
+    CHECK(MKSame(pick, Run(rex)) && MKSame(MKChoice(2, @"t", kPID, 77, @"com.google.Chrome.beta"), Run(beta)) &&
+          MKSame(MKChoice(3, @"t", kPID, 77, kMKClaudeID), Run(claude)), "pin: unchanged app accepted for each role");
+
+    // The real attach: from here on. Every case must be refused by the identity check.
+    NSString *refused = @"選んだアプリが見つかりません。選び直してください";
+    FakeWorld *w = [FakeWorld new];
+    w.strict = YES;
+    w.process =Run(Fake(@"org.example.other", @"Rex"));
+    CHECK([[w attach:pick] isEqual:refused], "attach: same name and PID, new identifier refused");
+    w.process =Run(Fake(rexID, @"Rex2"));
+    CHECK([[w attach:pick] isEqual:refused], "attach: renamed app refused");
+    w.process =Run(quit);
+    BOOL gone = [[w attach:pick] isEqual:refused];
+    w.process =nil;
+    CHECK(gone && [[w attach:pick] isEqual:refused], "attach: quit or missing app refused");
+    w.process =Run(agent);
+    CHECK([[w attach:pick] isEqual:refused], "attach: non-regular app refused");
+    w.process =Run(rex);
+    CHECK([[w attach:MKChoice(1, @"t", kPID + 1, 77, rexID)] isEqual:refused], "attach: other PID refused");
+    CHECK([[w attach:MKChoice(2, @"t", kPID, 77, rexID)] isEqual:refused], "attach: other role refused");
+    NSMutableDictionary *bare = [pick mutableCopy], *wrong = [pick mutableCopy];
+    [bare removeObjectForKey:@"bundleID"];
+    wrong[@"bundleID"] = @5;
+    CHECK([[w attach:bare] isEqual:refused] && [[w attach:wrong] isEqual:refused], "attach: choice without identifier refused");
+    CHECK([w attach:MKChoice(1, @"t", kPID, 0, rexID)] != nil, "attach: window 0 refused");
+    w.process =Run(beta);
+    CHECK([[w attach:MKChoice(2, @"t", kPID, 77, @"com.google.Chrome")] isEqual:refused], "attach: Chrome does not fall back to Beta");
+}
+
+static void TestLatest(void) {
+    NSMutableArray<NSNumber *> *seen = [NSMutableArray array];
+    MKSink *sink = [MKSink new];
+    sink.image = ^(CGImageRef i) {
+        usleep(20000); // slower than 60 fps
+        int red = Red(i, 10, 10);
+        @synchronized (seen) { [seen addObject:@(red)]; }
+    };
+    double t = MKNow();
+    for (int i = 1; i <= 40; i++) Push(sink, (uint8_t)(i * 5), SCFrameStatusComplete);
+    Push(sink, 255, SCFrameStatusIdle);
+    t = MKNow() - t;
+    Spin(0.5);
+    @synchronized (seen) {
+        printf("     40 frames pushed in %.1f ms, %lu drawn\n", t * 1000, (unsigned long)seen.count);
+        CHECK(seen.count >= 1 && seen.count < 20 && seen.lastObject.intValue == 200, "capture: slow draw skips to the newest complete frame");
+    }
+    Push(sink, 90, SCFrameStatusComplete);
+    Spin(0.2);
+    @synchronized (seen) { CHECK(seen.lastObject.intValue == 90, "capture: resumes after going idle"); }
+}
+
+static MKHub *Start(FakeWorld *w, double wait) {
+    gFrames = gErrors = 0;
+    gQuality = nil;
+    MKHub *h = [[MKHub alloc] initWithWorld:w];
+    CGRect screen = CGRectMake(0, 0, 1000, 1000);
+    [h begin:MKChoice(1, @"t", kPID, 77, @"org.example.rex") area:screen full:screen scale:2
+       frame:^(CGImageRef p, NSString *q) {
+           if (CGImageGetWidth(p) == 1440 && CGImageGetHeight(p) == 1976) gFrames++;
+           gQuality = q;
+       } error:^(NSString *m) { gErrors++; }];
+    Spin(wait);
+    return h;
+}
+
+static CGEventRef Event(FakeWorld *w, NSUInteger i) { return (__bridge CGEventRef)w.events[i]; }
+
+static int ScrollSum(FakeWorld *w) {
+    int sum = 0;
+    for (id e in w.events) sum += (int)CGEventGetIntegerValueField((__bridge CGEventRef)e, kCGScrollWheelEventPointDeltaAxis1);
+    return sum;
+}
+
+int main(void) {
+    @autoreleasepool {
+        CGPoint p = CGPointZero;
+        CHECK(CGRectEqualToRect(MKFit(CGRectMake(0, 0, 1440, 1976), 1), CGRectMake(0, 0, 1440, 1976)), "fit: 1x full");
+        CHECK(CGSizeEqualToSize(MKFit(CGRectMake(0, 25, 1800, 1100), 2).size, CGSizeMake(720, 988)), "fit: 2x native cap");
+        CGRect small = MKFit(CGRectMake(0, 25, 1512, 900), 2);
+        CHECK(small.size.height == 900 && fabs(small.size.width / small.size.height - 720.0 / 988) < 0.002, "fit: small keeps aspect");
+        CGRect win = CGRectMake(100, 50, 720, 988);
+        CHECK(MKMap(0, 0, win, &p) && p.x == 100.25 && p.y == 50.25, "map: first pixel");
+        CHECK(MKMap(1439, 1975, win, &p) && p.x == 819.75 && p.y == 1037.75, "map: last pixel");
+        CHECK(!MKMap(1440, 0, win, &p) && !MKMap(0, -1, win, &p), "map: range");
+        CGRect wide = CGRectMake(0, 0, 900, 988);
+        CGRect box = MKPlace(wide.size);
+        CHECK(box.size.width == 1440 && box.size.height == 1581 && box.origin.y == 197, "place: centered letterbox");
+        CHECK(!MKMap(700, 10, wide, &p) && MKMap(720, 988, wide, &p) && fabs(p.y - 494) < 1, "map: letterbox rejected, center exact");
+        CHECK(MKEase(0) == 0 && MKEase(1) == 1 && MKEase(0.5) > 0.5, "ease");
+
+        CGImageRef src = Solid(1800, 1976), out = MKCompose(src, wide.size);
+        CHECK(out && Red(out, 720, 100) == 0 && Red(out, 720, 988) == 255 && Red(out, 720, 1900) == 0, "compose: black bars");
+        CGImageRelease(out);
+        out = MKCompose(src, win.size);
+        CHECK(!out, "compose: mismatched image dropped");
+        CGImageRelease(out);
+        CGImageRelease(src);
+
+        FakeWorld *w = [FakeWorld new];
+        MKHub *h = Start(w, 1.0);
+        CHECK(gFrames >= 1 && gErrors == 0 && w.raises == 1, "begin: first frame");
+        CHECK(CGSizeEqualToSize(w.now.size, CGSizeMake(720, 988)) && [gQuality hasPrefix:@"原寸"], "begin: placed, native quality");
+        int before = gFrames;
+        Spin(1.0);
+        CHECK(gFrames > before, "static window keeps delivering");
+        CHECK([h input:@"tap" x:720 y:988], "tap accepted");
+        CHECK(![h input:@"tap" x:720 y:988], "tap while held rejected");
+        Spin(0.15);
+        CHECK(w.events.count == 2 && CGEventGetType(Event(w, 0)) == kCGEventLeftMouseDown && CGEventGetType(Event(w, 1)) == kCGEventLeftMouseUp, "tap: down then up");
+        CGPoint at = CGEventGetLocation(Event(w, 0));
+        CHECK(fabs(at.x - 500.25) < 0.01 && fabs(at.y - 500.25) < 0.01, "tap: point");
+        CHECK(CGEventGetIntegerValueField(Event(w, 0), kCGMouseEventWindowUnderMousePointer) == 77 &&
+              !(CGEventGetFlags(Event(w, 0)) & (kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift)), "tap: window field, no modifiers");
+        CHECK(![h input:@"erase" x:1 y:1] && ![h input:@"tap" x:-1 y:1], "bad input rejected");
+
+        [w.events removeAllObjects];
+        [h input:@"up" x:720 y:988]; Spin(0.4);
+        CHECK(ScrollSum(w) == 160 && w.events.count > 3, "scroll up: 160 animated");
+        [w.events removeAllObjects];
+        [h input:@"fastDown" x:720 y:988]; Spin(0.5);
+        CHECK(ScrollSum(w) == -590, "scroll fastDown: -590");
+        [w.events removeAllObjects];
+        [h input:@"fastUp" x:720 y:988]; Spin(0.05);
+        w.focusValue = 0;
+        NSUInteger n = w.events.count;
+        Spin(0.3);
+        CHECK(w.events.count == n && ScrollSum(w) < 590, "scroll stops when unsafe");
+        CHECK(![h input:@"tap" x:720 y:988] && w.raises == 2 && w.events.count == n, "focus lost: refocus, action dropped");
+        w.focusValue = -1;
+        CHECK(![h input:@"tap" x:720 y:988] && w.raises == 2, "system dialog: untouched");
+        w.focusValue = 1; w.covered = YES;
+        CHECK(![h input:@"tap" x:720 y:988], "covered point rejected");
+        w.covered = NO;
+
+        [w.events removeAllObjects];
+        [h input:@"right" x:720 y:988];
+        [h stop];
+        CHECK(w.events.count == 2 && CGEventGetType(Event(w, 1)) == kCGEventRightMouseUp, "stop releases button");
+        CHECK(CGRectEqualToRect(w.now, kOriginal) && w.ends == 1, "stop restores window synchronously");
+        before = gFrames;
+        CGImageRef late = Solid(1440, 1976);
+        w.image(late);
+        CGImageRelease(late);
+        Spin(0.5);
+        CHECK(gFrames == before && gErrors == 0 && ![h input:@"tap" x:720 y:988], "stop suppresses callbacks and input");
+
+        w = [FakeWorld new];
+        h = Start(w, 0.02);
+        [h stop];
+        Spin(0.6);
+        CHECK(w.captures == 0 && gFrames == 0 && gErrors == 0 && CGRectEqualToRect(w.now, kOriginal), "cancel while placing");
+
+        w = [FakeWorld new]; w.captureFails = YES;
+        h = Start(w, 1.0);
+        CHECK(gErrors == 1 && CGRectEqualToRect(w.now, kOriginal), "capture failure: one error, restored");
+
+        w = [FakeWorld new]; w.minWidth = 900;
+        h = Start(w, 1.0);
+        CHECK(gFrames >= 1 && w.now.size.width == 900 && w.now.origin.x == 50, "constrained window centered");
+        CHECK(![h input:@"tap" x:720 y:5], "letterbox tap rejected");
+        w.now = CGRectOffset(w.now, 30, 0);
+        CHECK(![h input:@"tap" x:720 y:988] && w.events.count == 0, "moved window: input rejected at once");
+        Spin(0.6);
+        CHECK(gErrors == 1 && CGRectEqualToRect(w.now, kOriginal), "moved window: error, restored");
+
+        w = [FakeWorld new];
+        h = Start(w, 1.0);
+        w.gone = YES; Spin(0.6);
+        CHECK(gErrors == 1, "closed window: error");
+
+        w = [FakeWorld new];
+        h = Start(w, 1.0);
+        w.block = @"lock";
+        CHECK(![h input:@"tap" x:720 y:988], "locked: input rejected");
+        Spin(0.6);
+        CHECK(gErrors == 1, "locked: error");
+
+        w = [FakeWorld new]; w.block = @"no permission";
+        h = Start(w, 0.1);
+        CHECK(gErrors == 1 && CGRectEqualToRect(w.now, kOriginal) && w.raises == 0, "no permission: nothing touched");
+
+        CHECK(MKGetWindow() != NULL, "_AXUIElementGetWindow symbol present (lookup only)");
+        TestIdentity();
+        w = [FakeWorld new]; w.strict = YES; w.process =Run(Fake(@"org.example.other", @"Rex"));
+        h = Start(w, 0.6);
+        CHECK(gErrors == 1 && gFrames == 0 && w.raises == 0 && w.captures == 0 && CGRectEqualToRect(w.now, kOriginal), "identity changed: begin fails, nothing touched");
+        TestLatest();
+        printf("%d checks, %d failed\n", gCount, gFail);
+    }
+    return gFail ? 1 : 0;
+}
