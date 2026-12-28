@@ -1,0 +1,17 @@
+browser chromium headless shell 145.0.7632.6 / viewport 744x1047 dpr=2 touch
+PASS demo: 等倍で表示 : {"s":1,"w":1440,"h":1976,"left":24,"top":60,"k":2}, CSS 12,30,720,988
+PASS demo: 往復画素一致（canvas） : 2845440 px, 差分 0 byte
+PASS demo: 模擬信号の回転式とカラーバー : (292+1975-v,u) 不一致 0 px
+PASS demo: 画面上の実画素も一致（表示結果） : 原点(24,60), 映像 2837248 px と余白 263136 px で不一致 0（ボタン下の 8192 px のみ対象外）
+PASS demo: 信頼済みタッチのタップ : isTrusted=true, 回数 1, (300,300)→(1967,300), 再描画後も差分 0
+PASS demo: スワイプで本文が実際にスクロール : scroll 0→500, 本文が500px上へ移動（不一致 0 px）
+PASS demo: 逆スワイプは先頭で停止 : scroll 500→0
+PASS demo: マウスホイール : deltaY 75 CSS px × DPR 2 = scroll 150
+PASS Preview.png 保存（テストページのみ） : 1488x2094
+PASS demo: ×をタップして終了し、再度開ける : iframe除去・再表示とも確認
+PASS bookmark: 模擬映像を表示し、向きが正しい : 四隅 [[255,0,0],[0,255,0],[0,0,255],[255,255,0]]
+PASS bookmark: タップは座標表示のみ、ページへ伝わらない : (720,1000)→(1267,720), 漏れ 0
+PASS bookmark: カラーバー消失で非表示、復帰で再表示
+PASS bookmark: 終了後に映像要素は不変
+PASS 外部通信の試行なし・ページエラーなし : 要求 0, エラー 0
+RESULT PASS

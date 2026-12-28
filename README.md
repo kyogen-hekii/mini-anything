@@ -1,5 +1,11 @@
 ﻿# mini-anything
 
+## [MiniKVM Portrait Lab 0.1.0](MiniKVM-Portrait-Lab/はじめに.md)
+
+Macの縦長画面を横向きに転送し、iPadで縦に戻す試作です。[比較デモ](MiniKVM-Portrait-Lab/Compare.html)をダウンロードしてブラウザで開くと、変換前後の文字を見比べられます。
+
+実機で使う場合は、手元の `MiniKVM-Portrait-Lab/iPad` 内の `bookmark.txt` と `Install.html` で `comet.example.invalid` または `comet-alt.example.invalid` を接続先のホスト名かIPアドレスに置き換えてください。再ビルド時は `Source/Client/src/live.js` にも同じ変更が必要です。接続先を設定したファイルは公開しないでください。
+
 ## [Akapen Pad 1.0](Akapen-Pad/はじめに.md)
 
 iPad miniからKVM経由でMacの承認画面を読み、項目ごとに判断できます。[Macアプリとデモ](Akapen-Pad/)と[Claude Code用スキル](Akapen-Pad/akapen-pad/)を収録しています。
