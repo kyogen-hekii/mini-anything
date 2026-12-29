@@ -1,4 +1,4 @@
-// MiniKVM Portrait 0.2.0 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
+// MiniKVM Portrait 0.2.1- 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
 // 起動しただけでは何も取得・移動・登録しない。利用者が窓を選んで開始した間だけ動く。
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -21,6 +21,7 @@
 - (BOOL)start:(void (^)(NSString *action, int x, int y))handler;
 - (void)setRole:(int)role;
 - (void)stop;
+@property (nonatomic, readonly) NSUInteger downCount, packetCount;
 @end
 #endif
 
@@ -179,6 +180,15 @@ static BOOL MKTextOK(NSString *a, int x, int y) {
     return count <= 96;
 }
 
+// Hub が最後のスクロールの要約を出せる時だけ読む (任意の - (NSString *)scrollStatus)。余白に収まる長さの1行へ整える。
+static NSString *MKScrollText(id hub) {
+    if (hub && ![hub respondsToSelector:@selector(scrollStatus)]) return @"情報なし";
+    id v = [hub performSelector:@selector(scrollStatus)]; NSMutableArray *w = [NSMutableArray new];
+    if ([v isKindOfClass:NSString.class]) for (NSString *p in [v componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) if (p.length) [w addObject:p];
+    NSString *s = [w componentsJoinedByString:@" "]; if (!s.length) return @"まだありません";
+    return s.length <= 48 ? s : [[s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:47].location] stringByAppendingString:@"…"];
+}
+
 #pragma mark - セッション (開始・切替・監視・停止)
 typedef NS_ENUM(NSInteger, MKState) { MKIdle, MKPreparing, MKLive };
 @interface MKRequest : NSObject
@@ -196,6 +206,8 @@ typedef NS_ENUM(NSInteger, MKState) { MKIdle, MKPreparing, MKLive };
 @property (nonatomic, readonly) NSString *message, *quality, *residue, *scaleText;
 @property (nonatomic, readonly) double remaining;
 @property (nonatomic, readonly) BOOL controlOn, armed, cleaning;
+@property (nonatomic, readonly) NSUInteger downCount, packetCount; // 今の受付で届いたキーと有効な命令の数。中身は持たない
+@property (nonatomic, readonly) NSString *scrollText;
 @property (nonatomic) double limit, residueDelay;
 @property (nonatomic) NSColorSpace *outSpace;
 @property (nonatomic, copy) BOOL (^openView)(MKRequest *);
@@ -330,6 +342,9 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
 }
 #pragma mark iPadからの操作
 - (BOOL)controlOn { return _link != nil; }
+- (NSUInteger)downCount { return _link.downCount; }
+- (NSUInteger)packetCount { return _link.packetCount; }
+- (NSString *)scrollText { return MKScrollText(_hub); }
 - (void)disarm { _armed = NO; _firstBeat = -1; [_link setRole:0]; }
 - (void)openLink {
     if (_link) return;
@@ -494,7 +509,8 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
 @property (nonatomic) NSWindow *panel, *output;
 @property (nonatomic) MKSurface *surface;
 @property (nonatomic) MKStopButton *exitButton;
-@property (nonatomic) NSTextField *leftLabel;
+@property (nonatomic) NSTextField *leftLabel, *statusLabel;
+@property (nonatomic, readonly) NSTextField *receiver; // 操作パネル側の受信状況
 @property (nonatomic, readonly) NSArray<NSPopUpButton *> *windows;
 @property (nonatomic, readonly) NSPopUpButton *outputs, *sources;
 @property (nonatomic, readonly) NSButton *goButton, *previewButton, *stopButton, *controlBox, *askSC, *askAX;
@@ -540,7 +556,8 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
 - (void)buildPanel {
     _badge = MKLabel(@"", 13, NSFontWeightSemibold, nil); _msg = MKLabel(@"", 13, NSFontWeightRegular, nil);
     _note = MKLabel(@"開始すると、選んだウィンドウだけを移動し、停止すると元へ戻します。30分で自動停止します。このパネルが前面ならEscでも停止できます。", 11, NSFontWeightRegular, NSColor.secondaryLabelColor);
-    for (NSTextField *l in @[_msg, _note]) { l.preferredMaxLayoutWidth = kCardW; [l.widthAnchor constraintEqualToConstant:kCardW].active = YES; }
+    _receiver = MKLabel(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor); _receiver.maximumNumberOfLines = 3; _receiver.hidden = YES;
+    for (NSTextField *l in @[_msg, _receiver, _note]) { l.preferredMaxLayoutWidth = kCardW; [l.widthAnchor constraintEqualToConstant:kCardW].active = YES; }
     _okSC = MKLabel(@"✓ 許可済み", 12, NSFontWeightMedium, NSColor.systemGreenColor); _okAX = MKLabel(@"✓ 許可済み", 12, NSFontWeightMedium, NSColor.systemGreenColor);
     _askSC = [self button:@"許可する…" action:@selector(askSC:)]; _askAX = [self button:@"許可する…" action:@selector(askAX:)];
     _perm = MKCard(@[[self permission:@"画面収録" why:@"選んだウィンドウの映像を取り込むため" status:_okSC button:_askSC],
@@ -564,7 +581,7 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
     _previewButton = [self button:@"Macで確認" action:@selector(preview:)]; _stopButton = [self button:@"停止" action:@selector(stop:)];
     for (NSButton *b in @[_goButton, _previewButton, _stopButton]) b.controlSize = NSControlSizeLarge;
     NSStackView *run = MKRow(@[_goButton, _previewButton, _stopButton]); run.distribution = NSStackViewDistributionFillEqually; [run.widthAnchor constraintEqualToConstant:kCardW].active = YES;
-    NSStackView *v = [NSStackView stackViewWithViews:@[_badge, _msg, _perm, win, scr, _roles, run, _note]];
+    NSStackView *v = [NSStackView stackViewWithViews:@[_badge, _msg, _receiver, _perm, win, scr, _roles, run, _note]];
     v.orientation = NSUserInterfaceLayoutOrientationVertical; v.alignment = NSLayoutAttributeLeading; v.spacing = 14; v.edgeInsets = NSEdgeInsetsMake(18, 20, 18, 20);
     [v setCustomSpacing:4 afterView:_badge];
     _panel = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, kPanelW, 560) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
@@ -641,7 +658,8 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
         // 停止ボタンと文字は左余白の上側だけ。左の目印(y512-895)、映像(x292-2267)、右の帯には重ねない
         _exitButton = [[MKStopButton alloc] initWithFrame:NSMakeRect(24, 40, 244, 60)]; _exitButton.title = @"停止"; _exitButton.bordered = NO; _exitButton.target = self; _exitButton.action = @selector(stop:);
         [c addSubview:_exitButton];
-        _leftLabel = MKLabel(@"", 16, NSFontWeightRegular, C(0xB9C3CE)); _leftLabel.frame = NSMakeRect(24, 124, 244, 340); [c addSubview:_leftLabel];
+        _leftLabel = MKLabel(@"", 16, NSFontWeightRegular, C(0xB9C3CE)); _leftLabel.frame = NSMakeRect(24, 116, 244, 160); [c addSubview:_leftLabel];
+        _statusLabel = MKLabel(@"", 16, NSFontWeightRegular, NSColor.whiteColor); _statusLabel.frame = NSMakeRect(24, 284, 244, 216); _statusLabel.cell.truncatesLastVisibleLine = YES; [c addSubview:_statusLabel];
         _output.contentView = c;
         CGImageRef b = VPComposeImage(NULL, _output.colorSpace.CGColorSpace, 0, 0); [_surface show:b exact:YES]; CGImageRelease(b);
     } else {
@@ -670,7 +688,7 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
 }
 - (void)closeOutput {
     if (_item) { [NSStatusBar.systemStatusBar removeStatusItem:_item]; _item = nil; }
-    _output.delegate = nil; [_output orderOut:nil]; [_output close]; _output = nil; _surface = nil; _exitButton = nil; _leftLabel = nil;
+    _output.delegate = nil; [_output orderOut:nil]; [_output close]; _output = nil; _surface = nil; _exitButton = nil; _leftLabel = _statusLabel = nil;
 }
 #pragma mark 操作
 - (NSAlert *)experimentAlert { // Return も Esc も「キャンセル」。続行は明示的なクリックだけ
@@ -722,6 +740,17 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
     if (!self.outputID) return @"「iPadへの出力」に、KVMへつないだ2560×1440の画面を選んでください。";
     return @"準備ができました。";
 }
+- (NSAttributedString *)statusText { // 余白用。離れても読めるよう数を大きく白く出す
+    NSMutableAttributedString *t = [NSMutableAttributedString new];
+    void (^add)(NSString *, CGFloat, NSFontWeight, uint32_t) = ^(NSString *s, CGFloat size, NSFontWeight w, uint32_t c) {
+        [t appendAttributedString:[[NSAttributedString alloc] initWithString:s attributes:@{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:size weight:w], NSForegroundColorAttributeName: C(c)}]];
+    };
+    add(@"iPadからの受信\n", 14, NSFontWeightRegular, 0xB9C3CE);
+    if (!_session.controlOn) { add(@"停止中", 20, NSFontWeightBold, 0xFFFFFF); return t; }
+    add([NSString stringWithFormat:@"受信キー  %lu\n有効な命令  %lu\n", _session.downCount, _session.packetCount], 20, NSFontWeightBold, 0xFFFFFF);
+    add(@"最後のスクロール\n", 14, NSFontWeightRegular, 0xB9C3CE); add(_session.scrollText, 16, NSFontWeightSemibold, 0xFFFFFF);
+    return t;
+}
 - (void)refresh {
     if (!_panel) return;
     MKState s = _session.state; BOOL on = s != MKIdle, sc = gSC(), ax = gAX();
@@ -744,6 +773,9 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
     _controlBox.enabled = !on || _session.request.transport;
     if (s == MKLive && _session.request.transport) _controlBox.state = _session.controlOn ? NSControlStateValueOn : NSControlStateValueOff;
     _leftLabel.stringValue = [NSString stringWithFormat:@"MiniKVM Portrait\n\n%@\n%@\n\n%@", kRoleName[_session.role], left, _session.armed ? @"iPadから操作できます" : _session.controlOn ? @"操作の準備中" : @"表示のみ"];
+    if (_statusLabel) _statusLabel.attributedStringValue = [self statusText];
+    _receiver.hidden = !on || !_session.controlOn;
+    if (!_receiver.hidden) _receiver.stringValue = [NSString stringWithFormat:@"受信キー %lu / 有効な命令 %lu\n最後のスクロール: %@", _session.downCount, _session.packetCount, _session.scrollText];
     [self fitPanel];
 }
 #pragma mark ライフサイクル

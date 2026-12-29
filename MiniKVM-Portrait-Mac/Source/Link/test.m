@@ -537,6 +537,37 @@ static void TestTeardown(void) {
     CHECK(sLive == 0 && sHandlers == 0 && sBadDrop == 0, @"dealloc unregisters");
 }
 
+// Session counters: every key down, and packets the parser accepted whatever the role.
+#define COUNTS(l, d, p) CHECK((l).downCount == (d) && (l).packetCount == (p), @"%lu %lu", (l).downCount, (l).packetCount)
+static void TestCounters(void) {
+    MKLink *link = NewLink();
+    COUNTS(link, 0, 0);
+    [link start:Record];
+    COUNTS(link, 0, 0);
+    Type(kTap); CHECK(Take().length == 0); COUNTS(link, 10, 1); // valid, though role 0 refuses it
+    [link setRole:1]; COUNTS(link, 10, 1);                      // a role change is the same session
+    Type(kTap); CHECK([Take() isEqual:@"tap 0 0"]); COUNTS(link, 20, 2);
+    Type(@"QABAAAAAAE"); COUNTS(link, 30, 2);                   // bad checksum
+    Type(@"S"); COUNTS(link, 31, 2);                            // stray letter
+    UInt32 base = Base();
+    for (int n = 0; n < 3; n++) Send(kEventHotKeyPressed, MKLinkPrefix, base, sNow);
+    Send(kEventHotKeyReleased, MKLinkPrefix, base, sNow); COUNTS(link, 34, 2); // Q alone counts, key up does not
+    NSArray *f = Frame(@"かな", 1);
+    CHECK([Deliver(f, 0.02) isEqual:Arrives(@"かな")]); COUNTS(link, 34 + 10 * f.count, 2 + f.count);
+    CHECK(![link start:Record]); COUNTS(link, 34 + 10 * f.count, 2 + f.count); // refused start changes nothing
+    [link stop]; COUNTS(link, 0, 0);
+    Send(kEventHotKeyPressed, 0, base, sNow); COUNTS(link, 0, 0);
+    sFailAt = sAdds; CHECK(![link start:Record]); COUNTS(link, 0, 0); sFailAt = -1;
+    CHECK([link start:Record]); COUNTS(link, 0, 0);
+    Send(kEventHotKeyPressed, 0, base, sNow); COUNTS(link, 0, 0); // late event of the old session
+    Type(kTap); COUNTS(link, 10, 1);
+    [link stop]; COUNTS(link, 0, 0);
+
+    __weak MKLink *weakLink = link;
+    [link start:^(NSString *a, int x, int y) { Record(a, x, y); COUNTS(weakLink, 10, 1); [weakLink stop]; }];
+    [link setRole:1]; Type(kTap); CHECK([Take() isEqual:@"tap 0 0"]); COUNTS(link, 0, 0); // stopped by its own handler
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc < 2) return 2;
@@ -551,6 +582,7 @@ int main(int argc, const char **argv) {
         TestRoles();
         TestRegistration();
         TestTeardown();
+        TestCounters();
         printf("Link: %d checks, %d failures\n", gChecks, gFailures);
     }
     return gFailures ? 1 : 0;

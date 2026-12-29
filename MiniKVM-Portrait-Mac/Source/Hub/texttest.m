@@ -30,7 +30,7 @@ static AXError StubWindow(AXUIElementRef e, CGWindowID *out) {
     *out = [Node(e)[@"wid"] unsignedIntValue];
     return *out ? kAXErrorSuccess : kAXErrorFailure;
 }
-static void *StubSym(void *handle, const char *name) { return (void *)StubWindow; }
+static void *StubSym(void *handle, const char *name) { return strcmp(name, "_AXUIElementGetWindow") ? NULL : (void *)StubWindow; } // others missing
 static AXError StubChange(void) { gChanges++; return kAXErrorFailure; }
 static void StubPost(pid_t pid, CGEventRef e) { gPosts++; gPostPid = pid; }
 static CGEventFlags StubFlags(CGEventSourceStateID s) { return s == kCGEventSourceStateHIDSystemState ? gHID : gSession; }
@@ -270,6 +270,11 @@ int main(void) {
         [h input:@"fastUp" x:720 y:988];
         CHECK(Text(h, @"停止"), "text during scroll accepted"); Spin(0.4);
         CHECK([Typed(w) isEqualToString:@"停止"], "text ends the scroll");
+        [w.events removeAllObjects];
+        [h input:@"up" x:720 y:988]; Spin(0.4);
+        int total = 0;
+        for (id e in w.events) total += (int)CGEventGetIntegerValueField((__bridge CGEventRef)e, kCGScrollWheelEventPointDeltaAxis1);
+        CHECK(total == 160 && [h.scrollStatus hasPrefix:@"送信済み"], "scroll works without the optional window-point symbol");
         [w.events removeAllObjects];
 
         // ---- between pieces

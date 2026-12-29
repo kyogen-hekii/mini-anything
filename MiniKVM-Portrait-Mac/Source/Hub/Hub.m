@@ -133,6 +133,16 @@ static void MKAim(CGEventRef e, CGPoint p, CGWindowID wid) {
     CGEventSetIntegerValueField(e, (CGEventField)51, wid); // event window number, undocumented
 }
 
+typedef void (*MKSetPointFn)(CGEventRef, CGPoint);
+
+// Undocumented and optional: the point inside the window, from its top-left corner. Skipped when missing.
+static void MKSetWindowPoint(CGEventRef e, CGPoint local) {
+    static MKSetPointFn fn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ fn = (MKSetPointFn)dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation"); });
+    if (fn) fn(e, local);
+}
+
 // Printable Unicode only. Private use is refused too: AppKit reads U+F700... as arrow and delete keys.
 static BOOL MKPrintable(UTF32Char c) {
     if ((c >= 0xD800 && c <= 0xF8FF) || (c >= 0xFDD0 && c <= 0xFDEF) || (c & 0xFFFE) == 0xFFFE || c >= 0xF0000) return NO;
@@ -166,6 +176,7 @@ static NSArray<NSString *> *MKPieces(NSString *text) {
 // ---- System access. Tests replace this whole class. -----------------------
 @interface MKWorld : NSObject
 @property (nonatomic, readonly) CGWindowID wid;
+@property (nonatomic, readonly) pid_t pid;
 - (NSString *)blocked; // nil when permitted and unlocked
 - (NSArray<NSDictionary *> *)choices;
 - (NSString *)attach:(NSDictionary *)choice; // nil on success
@@ -350,7 +361,7 @@ static BOOL MKCGFrame(CGWindowID wid, pid_t pid, CGRect *out) {
     MKSink *_sink;
     NSUInteger _token; // main thread only
 }
-@synthesize wid = _wid;
+@synthesize wid = _wid, pid = _pid;
 
 - (NSString *)blocked {
     if (!AXIsProcessTrusted()) return @"アクセシビリティの許可が必要です";
@@ -594,6 +605,10 @@ static BOOL MKCGFrame(CGWindowID wid, pid_t pid, CGRect *out) {
 // ---- Hub ------------------------------------------------------------------
 typedef NS_ENUM(int, MKState) { MKIdle, MKPlacing, MKOpening, MKLive, MKDone };
 
+@interface MKHub ()
+@property (readwrite, copy) NSString *scrollStatus;
+@end
+
 @implementation MKHub {
     MKWorld *_world;
     MKState _state;
@@ -608,6 +623,7 @@ typedef NS_ENUM(int, MKState) { MKIdle, MKPlacing, MKOpening, MKLive, MKDone };
     // scroll animation
     double _total, _began, _duration;
     int _sent;
+    BOOL _open; // "began" was posted and "ended" was not
     CGPoint _scrollPoint;
     // held button
     BOOL _held, _right;
@@ -826,7 +842,9 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 
 - (void)stop {
     if (!NSThread.isMainThread) { dispatch_sync(dispatch_get_main_queue(), ^{ [self stop]; }); return; }
-    if (_state != MKDone) [self teardown];
+    if (_state == MKDone) return;
+    [self stopScroll:@"接続を停止しました"];
+    [self teardown];
 }
 
 // Also runs from dealloc: must not form weak references to self.
@@ -839,7 +857,7 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
         _scheduled = NO;
     }
     [self cancelText];
-    [self cancelScroll];
+    [self cancelScroll:@"接続が終わりました"];
     [self releaseButton];
     [_settle invalidate]; _settle = nil;
     [_health invalidate]; _health = nil;
@@ -860,25 +878,35 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     return _state == MKLive && ![_world blocked] && [_world cgFrame:&now] && MKNear(now, _placed, 1);
 }
 
+// Why nothing may be posted at p right now, nil when all is clear. focus is set only when it was asked.
+- (NSString *)problemAt:(CGPoint)p focus:(int *)focus {
+    if (![self steady]) return @"ウィンドウの状態を確認できません";
+    *focus = [_world focus];
+    if (*focus != 1 || ![_world frontmost]) return @"対象ウィンドウが前面にありません";
+    return [_world clearAt:p] ? nil : @"別の表示が重なっています";
+}
+
 - (BOOL)input:(NSString *)action x:(int)x y:(int)y {
-    if (!NSThread.isMainThread || _state != MKLive || ![action isKindOfClass:NSString.class]) return NO;
+    if (!NSThread.isMainThread || ![action isKindOfClass:NSString.class]) return NO;
+    NSNumber *step = @{@"up": @160, @"down": @-160, @"fastUp": @590, @"fastDown": @-590}[action];
+    if (_state != MKLive) { if (step) self.scrollStatus = @"拒否：接続中ではありません"; return NO; }
     BOOL typing = _typing != nil;
     [self cancelText]; // any new action drops the waiting text
-    if ([action hasPrefix:@"text:"]) { [self cancelScroll]; return !typing && !x && !y && [self type:[action substringFromIndex:5]]; }
-    NSDictionary *steps = @{@"up": @160, @"down": @-160, @"fastUp": @590, @"fastDown": @-590};
+    NSString *other = @"別の操作がありました";
+    if ([action hasPrefix:@"text:"]) { [self stopScroll:other]; return !typing && !x && !y && [self type:[action substringFromIndex:5]]; }
     BOOL right = [action isEqualToString:@"right"], click = right || [action isEqualToString:@"tap"];
-    NSNumber *step = steps[action];
     CGPoint p = CGPointZero;
-    if ((!click && !step) || !MKMap(x, y, _placed, &p) || ![self steady]) { [self cancelScroll]; return NO; }
-    int focus = [_world focus];
-    if (focus != 1) {
-        [self cancelScroll];
+    int focus = 1;
+    NSString *problem = (!click && !step) || !MKMap(x, y, _placed, &p) ? @"操作できない位置です" : [self problemAt:p focus:&focus];
+    if (!problem && _held) problem = @"ボタンを操作中です";
+    if (problem) {
+        [self stopScroll:other];
+        if (step) self.scrollStatus = [@"拒否：" stringByAppendingString:problem];
         // Ask for focus again, but drop this action: the user must look and repeat it.
         if (focus == 0 && MKNow() - _refocused > 1) { _refocused = MKNow(); [_world raise]; }
         return NO;
     }
-    if (_held || ![_world clearAt:p]) { [self cancelScroll]; return NO; }
-    if (click) { [self cancelScroll]; return [self press:p right:right]; }
+    if (click) { [self stopScroll:other]; return [self press:p right:right]; }
     return [self scroll:step.doubleValue at:p];
 }
 
@@ -968,35 +996,71 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 - (BOOL)scroll:(double)delta at:(CGPoint)p {
     double rest = _scroll ? _total - _sent : 0;
     if (rest * delta < 0) rest = 0; // reversing drops the old motion
+    if (!CGPointEqualToPoint(p, _scrollPoint)) [self stopScroll:@"別の位置に移りました"]; // a gesture stays where it began
     _total = fmax(-1200, fmin(1200, rest + delta));
     _sent = 0;
     _began = MKNow();
     _duration = fabs(delta) > 200 ? 0.30 : 0.18;
     _scrollPoint = p;
     if (!_scroll) _scroll = [self every:1.0 / 60 run:^(MKHub *me) { [me scrollTick]; }];
+    self.scrollStatus = @"送信待ち";
     return YES;
 }
 
+// At most one event per tick, each right after a full check. The closing zero gets a tick of its own.
 - (void)scrollTick {
-    if (![self steady] || ![_world frontmost]) { [self cancelScroll]; return; }
+    int focus = 0;
+    NSString *problem = [self problemAt:_scrollPoint focus:&focus];
+    if (problem) { [self cancelScroll:problem]; return; }
     double t = (MKNow() - _began) / _duration;
     int want = (int)lround(_total * MKEase(t)), d = want - _sent;
-    if (d) {
-        CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, d);
-        if (!e) { [self cancelScroll]; return; }
-        CGEventSetIntegerValueField(e, kCGScrollWheelEventIsContinuous, 1);
-        MKAim(e, _scrollPoint, _world.wid);
-        [_world post:e];
-        CFRelease(e);
-        _sent = want;
+    if (!d && t < 1) return;
+    if (![self postScroll:d phase:!d ? kCGScrollPhaseEnded : _open ? kCGScrollPhaseChanged : kCGScrollPhaseBegan]) {
+        [self cancelScroll:@"イベントを作れません"];
+        return;
     }
-    if (t >= 1) [self cancelScroll];
+    _sent = want;
+    _open = YES;
+    self.scrollStatus = d ? @"送信中" : @"送信済み（動いたかは未確認）";
+    if (!d) [self clearScroll];
 }
 
-- (void)cancelScroll {
+- (BOOL)postScroll:(int)d phase:(CGScrollPhase)phase {
+    CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, d);
+    if (!e) return NO;
+    CGEventSetIntegerValueField(e, kCGScrollWheelEventIsContinuous, 1);
+    CGEventSetIntegerValueField(e, kCGScrollWheelEventPointDeltaAxis1, d);
+    CGEventSetDoubleValueField(e, kCGScrollWheelEventFixedPtDeltaAxis1, d / 10.0); // lines, 10 pixels each
+    CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, phase);
+    CGEventSetIntegerValueField(e, kCGEventTargetUnixProcessID, _world.pid);
+    MKAim(e, _scrollPoint, _world.wid);
+    MKSetWindowPoint(e, CGPointMake(_scrollPoint.x - _placed.origin.x, _scrollPoint.y - _placed.origin.y));
+    [_world post:e];
+    CFRelease(e);
+    return YES;
+}
+
+// Stops early. An open gesture gets its one closing zero, but only when posting is still safe.
+- (void)stopScroll:(NSString *)why {
+    if (!_scroll) return;
+    int focus = 0;
+    NSString *problem = [self problemAt:_scrollPoint focus:&focus];
+    BOOL end = _open && !problem;
+    [self cancelScroll:problem ?: why];
+    if (end) [self postScroll:0 phase:kCGScrollPhaseEnded];
+}
+
+// Stops early and posts nothing.
+- (void)cancelScroll:(NSString *)why {
+    if (_scroll) self.scrollStatus = [NSString stringWithFormat:@"中断（%@）：%@", _open ? @"一部送信済み" : @"未送信", why];
+    [self clearScroll];
+}
+
+- (void)clearScroll {
     [_scroll invalidate];
     _scroll = nil;
     _total = 0;
     _sent = 0;
+    _open = NO;
 }
 @end

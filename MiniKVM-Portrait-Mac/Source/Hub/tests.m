@@ -1,4 +1,24 @@
 // Offline tests. FakeWorld replaces every AX, capture and event-posting call; nothing real is touched.
+#import <Cocoa/Cocoa.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <dlfcn.h>
+
+// Records the window point given to each event, then passes it to the real function so its signature is exercised too.
+static CGPoint gLocal;
+static void StubSetPoint(CGEventRef e, CGPoint p) {
+    gLocal = p;
+    void (*real)(CGEventRef, CGPoint) = (void (*)(CGEventRef, CGPoint))dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+    if (real) real(e, p);
+}
+static BOOL RealPoint(CGEventRef e, CGPoint *out) { // NO when this macOS has no getter
+    CGPoint (*real)(CGEventRef) = (CGPoint (*)(CGEventRef))dlsym(RTLD_DEFAULT, "CGEventGetWindowLocation");
+    if (real) *out = real(e);
+    return real != NULL;
+}
+static void *StubSym(void *handle, const char *name) {
+    return strcmp(name, "CGEventSetWindowLocation") ? dlsym(handle, name) : (void *)StubSetPoint;
+}
+#define dlsym StubSym
 #import "Hub.m"
 
 static int gFail, gCount;
@@ -31,15 +51,17 @@ static int Red(CGImageRef image, int x, int y) { // top-left origin
 @property NSString *block;
 @property (copy) void (^image)(CGImageRef);
 @property NSMutableArray *events;
+@property NSMutableArray<NSValue *> *locals; // window point of each event, NAN when none was set
 @property BOOL strict; // run the real attach:, which must refuse before any AX call
 @property NSRunningApplication *process;
 @end
 @implementation FakeWorld
 - (instancetype)init {
-    if ((self = [super init])) { _now = CGRectMake(50, 60, 900, 700); _focusValue = 1; _events = [NSMutableArray array]; }
+    if ((self = [super init])) { _now = CGRectMake(50, 60, 900, 700); _focusValue = 1; _events = [NSMutableArray array]; _locals = [NSMutableArray array]; }
     return self;
 }
 - (CGWindowID)wid { return 77; }
+- (pid_t)pid { return 4000000; }
 - (NSString *)blocked { return _block; }
 - (NSArray<NSDictionary *> *)choices { return @[]; }
 - (NSString *)attach:(NSDictionary *)choice { return _strict ? [super attach:choice] : nil; }
@@ -51,7 +73,11 @@ static int Red(CGImageRef image, int x, int y) { // top-left origin
 - (BOOL)frontmost { return _focusValue == 1; }
 - (int)focus { return _focusValue; }
 - (BOOL)clearAt:(CGPoint)p { return !_covered; }
-- (void)post:(CGEventRef)e { [_events addObject:CFBridgingRelease(CGEventCreateCopy(e))]; }
+- (void)post:(CGEventRef)e {
+    [_events addObject:CFBridgingRelease(CGEventCreateCopy(e))];
+    [_locals addObject:[NSValue valueWithPoint:gLocal]];
+    gLocal = CGPointMake(NAN, NAN);
+}
 - (void)capture:(void (^)(CGImageRef))image fail:(void (^)(NSString *))fail {
     _captures++;
     if (_captureFails) { fail(@"x"); return; }
@@ -198,11 +224,11 @@ static void TestLatest(void) {
     @synchronized (seen) { CHECK(seen.lastObject.intValue == 90, "capture: resumes after going idle"); }
 }
 
-static MKHub *Start(FakeWorld *w, double wait) {
+static MKHub *StartOn(FakeWorld *w, CGRect screen, double wait) {
     gFrames = gErrors = 0;
     gQuality = nil;
+    gLocal = CGPointMake(NAN, NAN);
     MKHub *h = [[MKHub alloc] initWithWorld:w];
-    CGRect screen = CGRectMake(0, 0, 1000, 1000);
     [h begin:MKChoice(1, @"t", kPID, 77, @"org.example.rex") area:screen full:screen scale:2
        frame:^(CGImageRef p, NSString *q) {
            if (CGImageGetWidth(p) == 1440 && CGImageGetHeight(p) == 1976) gFrames++;
@@ -212,12 +238,155 @@ static MKHub *Start(FakeWorld *w, double wait) {
     return h;
 }
 
+static MKHub *Start(FakeWorld *w, double wait) { return StartOn(w, CGRectMake(0, 0, 1000, 1000), wait); }
+
 static CGEventRef Event(FakeWorld *w, NSUInteger i) { return (__bridge CGEventRef)w.events[i]; }
 
 static int ScrollSum(FakeWorld *w) {
     int sum = 0;
     for (id e in w.events) sum += (int)CGEventGetIntegerValueField((__bridge CGEventRef)e, kCGScrollWheelEventPointDeltaAxis1);
     return sum;
+}
+
+static BOOL Near(CGPoint a, CGPoint b) { return fabs(a.x - b.x) < 0.01 && fabs(a.y - b.y) < 0.01; }
+
+static void Clear(FakeWorld *w) { [w.events removeAllObjects]; [w.locals removeAllObjects]; }
+
+// One letter per event: B began, C changed, E ended with zero. "?" is anything else, including a wrong delta or phase.
+static NSString *Phases(FakeWorld *w) {
+    NSMutableString *out = [NSMutableString string];
+    for (id o in w.events) {
+        CGEventRef e = (__bridge CGEventRef)o;
+        int64_t d = CGEventGetIntegerValueField(e, kCGScrollWheelEventPointDeltaAxis1);
+        NSEvent *n = CGEventGetType(e) == kCGEventScrollWheel ? [NSEvent eventWithCGEvent:e] : nil;
+        BOOL ok = n && n.hasPreciseScrollingDeltas && n.momentumPhase == NSEventPhaseNone && n.scrollingDeltaY == d && n.scrollingDeltaX == 0 &&
+                  fabs(CGEventGetDoubleValueField(e, kCGScrollWheelEventFixedPtDeltaAxis1) - d / 10.0) < 0.001;
+        NSString *s = !ok ? @"?" : n.phase == NSEventPhaseBegan && d ? @"B" : n.phase == NSEventPhaseChanged && d ? @"C" : n.phase == NSEventPhaseEnded && !d ? @"E" : @"?";
+        [out appendString:s];
+    }
+    return out;
+}
+
+static BOOL Match(FakeWorld *w, NSString *pattern) {
+    return [Phases(w) rangeOfString:[NSString stringWithFormat:@"^(%@)$", pattern] options:NSRegularExpressionSearch].location == 0;
+}
+
+// Every event is a plain scroll aimed at this global point, window point, window and process.
+static BOOL Aimed(FakeWorld *w, CGPoint global, CGPoint local) {
+    BOOL ok = w.events.count > 0;
+    for (NSUInteger i = 0; i < w.events.count; i++) {
+        CGEventRef e = Event(w, i);
+        CGPoint real = local;
+        ok = ok && Near(CGEventGetLocation(e), global) && Near(w.locals[i].pointValue, local);
+        ok = ok && (!RealPoint(e, &real) || Near(real, local));
+        ok = ok && CGEventGetIntegerValueField(e, kCGScrollWheelEventIsContinuous) == 1;
+        ok = ok && CGEventGetIntegerValueField(e, kCGEventTargetUnixProcessID) == kPID && CGEventGetIntegerValueField(e, (CGEventField)51) == 77;
+        ok = ok && !(CGEventGetFlags(e) & (kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kCGEventFlagMaskCommand));
+    }
+    return ok;
+}
+
+static void TestScroll(void) {
+    CGPoint real;
+    id blank = CFBridgingRelease(CGEventCreate(NULL));
+    printf("     window point %s\n", RealPoint((__bridge CGEventRef)blank, &real) ? "is also read back from the event" : "getter missing, only the call is checked");
+    FakeWorld *w = [FakeWorld new];
+    MKHub *h = Start(w, 1.0);
+    CHECK(h.scrollStatus == nil, "status: nil before the first scroll");
+    BOOL ok = [h input:@"down" x:720 y:988] && [h.scrollStatus isEqual:@"送信待ち"] && w.events.count == 0;
+    CHECK(ok, "scroll: accepted, pending, nothing posted yet");
+    Spin(0.06);
+    CHECK([h.scrollStatus isEqual:@"送信中"], "status: posting");
+    Spin(0.4);
+    CHECK(Match(w, @"BC+E") && ScrollSum(w) == -160, "scroll: one begin, changes, one zero end, exact total");
+    CHECK(Aimed(w, CGPointMake(500.25, 500.25), CGPointMake(360.25, 494.25)), "scroll: point, window point, window, process, no modifiers");
+    CHECK([h.scrollStatus isEqual:@"送信済み（動いたかは未確認）"], "status: posted, movement not claimed");
+    NSUInteger n = w.events.count;
+    Spin(0.4);
+    CHECK(w.events.count == n, "scroll: nothing after the end");
+    Clear(w);
+    [h input:@"tap" x:720 y:988];
+    ok = ![h input:@"up" x:720 y:988] && [h.scrollStatus isEqual:@"拒否：ボタンを操作中です"];
+    Spin(0.15);
+    CHECK(ok && w.events.count == 2 && isnan(w.locals[0].pointValue.x) && CGEventGetIntegerValueField(Event(w, 0), kCGEventTargetUnixProcessID) != kPID,
+          "tap: unchanged by the scroll fields, scroll refused while held");
+
+    // Same place: one gesture. Another place: a new one.
+    Clear(w);
+    [h input:@"up" x:720 y:988]; [h input:@"up" x:720 y:988]; Spin(0.4);
+    CHECK(Match(w, @"BC+E") && ScrollSum(w) == 320, "repeat at the same place: one gesture, summed");
+    Clear(w);
+    [h input:@"fastUp" x:720 y:988]; Spin(0.06);
+    int up = ScrollSum(w);
+    [h input:@"down" x:720 y:988]; Spin(0.4);
+    CHECK(up > 0 && Match(w, @"BC+E") && ScrollSum(w) == up - 160, "reverse: old rest dropped, one end");
+    Clear(w);
+    [h input:@"up" x:720 y:988]; Spin(0.06); [h input:@"up" x:720 y:1200]; Spin(0.4);
+    CHECK(Match(w, @"BC*EBC+E") && ScrollSum(w) == 320 && Near(CGEventGetLocation(Event(w, 0)), CGPointMake(500.25, 500.25)) &&
+          Near(w.locals.lastObject.pointValue, CGPointMake(360.25, 600.25)), "another place: first gesture ended where it began, then a new one");
+    Clear(w);
+    [h input:@"fastUp" x:720 y:988]; Spin(0.06); [h input:@"tap" x:720 y:988];
+    ok = [h.scrollStatus isEqual:@"中断（一部送信済み）：別の操作がありました"];
+    Spin(0.15);
+    n = w.events.count;
+    CHECK(ok && n > 3 && CGEventGetType(Event(w, n - 1)) == kCGEventLeftMouseUp && CGEventGetType(Event(w, n - 2)) == kCGEventLeftMouseDown, "tap during scroll: down, up");
+    [w.events removeObjectsInRange:NSMakeRange(n - 2, 2)];
+    CHECK(Match(w, @"BC*E") && ScrollSum(w) < 590, "tap during scroll: ended once first, rest dropped");
+
+    // Any doubt during the motion: silence, even after the doubt is gone.
+    NSString *front = @"対象ウィンドウが前面にありません", *cover = @"別の表示が重なっています", *state = @"ウィンドウの状態を確認できません";
+    int raises = w.raises;
+    [[h valueForKey:@"_health"] invalidate]; // it would end the hub on a move or lock; here the tick alone must notice
+    for (int i = 0; i < 6; i++) {
+        BOOL began = i != 5; // the last one is lost before the first tick
+        CGRect was = w.now;
+        Clear(w);
+        ok = [h input:@"fastDown" x:720 y:988];
+        if (began) Spin(0.06);
+        n = w.events.count;
+        if (i == 0 || i == 5) w.focusValue = 0;
+        if (i == 1) w.focusValue = -1;
+        if (i == 2) w.covered = YES;
+        if (i == 3) w.now = CGRectOffset(was, 30, 0);
+        if (i == 4) w.block = @"lock";
+        Spin(0.04);
+        w.focusValue = 1; w.covered = NO; w.now = was; w.block = nil;
+        Spin(0.4);
+        NSString *want = [NSString stringWithFormat:@"中断（%@）：%@", began ? @"一部送信済み" : @"未送信", i == 2 ? cover : i == 3 || i == 4 ? state : front];
+        ok = ok && w.events.count == n && (began ? Match(w, @"BC*") : n == 0) && [h.scrollStatus isEqual:want];
+        CHECK(ok, ((const char *[]){"focus lost: stops, no end, no resume", "system dialog: stops", "covered: stops", "moved: stops", "locked: stops",
+                                    "focus lost before the first tick: nothing posted"})[i]);
+    }
+    CHECK(w.raises == raises, "interruption never raises the target");
+
+    // Refusals post nothing.
+    Clear(w);
+    w.focusValue = 0; ok = ![h input:@"up" x:720 y:988] && [h.scrollStatus isEqual:[@"拒否：" stringByAppendingString:front]];
+    w.focusValue = -1; ok = ok && ![h input:@"up" x:720 y:988] && [h.scrollStatus isEqual:[@"拒否：" stringByAppendingString:front]];
+    w.focusValue = 1; w.covered = YES; ok = ok && ![h input:@"up" x:720 y:988] && [h.scrollStatus isEqual:[@"拒否：" stringByAppendingString:cover]];
+    w.covered = NO; w.block = @"lock"; ok = ok && ![h input:@"up" x:720 y:988] && [h.scrollStatus isEqual:[@"拒否：" stringByAppendingString:state]];
+    w.block = nil; ok = ok && ![h input:@"up" x:1440 y:988] && [h.scrollStatus isEqual:@"拒否：操作できない位置です"];
+    Spin(0.3);
+    CHECK(ok && w.events.count == 0, "refused: unfocused, dialog, covered, locked, outside");
+
+    [h input:@"fastUp" x:720 y:988]; Spin(0.06); [h stop];
+    ok = Match(w, @"BC*E") && [h.scrollStatus isEqual:@"中断（一部送信済み）：接続を停止しました"];
+    n = w.events.count;
+    ok = ok && ![h input:@"up" x:720 y:988] && [h.scrollStatus isEqual:@"拒否：接続中ではありません"];
+    Spin(0.3);
+    CHECK(ok && w.events.count == n, "stop: ended once, then refused");
+    w = [FakeWorld new];
+    h = Start(w, 1.0);
+    [h input:@"fastUp" x:720 y:988]; Spin(0.06); w.focusValue = 0; [h stop]; Spin(0.2);
+    CHECK(Match(w, @"BC*"), "stop while unfocused: no end");
+
+    // Displays left of and above the main one have negative global coordinates.
+    w = [FakeWorld new];
+    h = StartOn(w, CGRectMake(-1500, -300, 1000, 1000), 1.0);
+    [h input:@"up" x:720 y:988]; Spin(0.4);
+    CHECK(CGPointEqualToPoint(w.now.origin, CGPointMake(-1360, -294)) && Match(w, @"BC+E") && ScrollSum(w) == 160 &&
+          Aimed(w, CGPointMake(-999.75, 200.25), CGPointMake(360.25, 494.25)), "negative display: window point stays positive and exact");
+    [h stop];
 }
 
 int main(void) {
@@ -333,6 +502,7 @@ int main(void) {
         w = [FakeWorld new]; w.strict = YES; w.process =Run(Fake(@"org.example.other", @"Rex"));
         h = Start(w, 0.6);
         CHECK(gErrors == 1 && gFrames == 0 && w.raises == 0 && w.captures == 0 && CGRectEqualToRect(w.now, kOriginal), "identity changed: begin fails, nothing touched");
+        TestScroll();
         TestLatest();
         printf("%d checks, %d failed\n", gCount, gFail);
     }

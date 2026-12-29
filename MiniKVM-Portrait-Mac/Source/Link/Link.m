@@ -184,6 +184,7 @@ static OSStatus OnHotKey(EventHandlerCallRef next, EventRef event, void *context
     }
     if (!ok) { [self teardown]; return NO; }
     [self resetInput];
+    _downCount = _packetCount = 0;
     _roleTime = _ops.now();
     _handler = [handler copy];
     gActive = self;
@@ -200,6 +201,7 @@ static OSStatus OnHotKey(EventHandlerCallRef next, EventRef event, void *context
     if (gActive == self) gActive = nil;
     _handler = nil;
     _role = 0;
+    _downCount = _packetCount = 0;
     [self resetInput];
     [self teardown];
 }
@@ -208,9 +210,11 @@ static OSStatus OnHotKey(EventHandlerCallRef next, EventRef event, void *context
 
 - (void)key:(int)key down:(BOOL)down time:(NSTimeInterval)t {
     if (!down) { [_parser release:key]; return; }
+    _downCount++;
     MKLinkPacket p;
     NSTimeInterval now = _ops.now();
     if (![_parser press:key time:MIN(t, now) now:now packet:&p]) return;
+    _packetCount++;
     BOOL accepted = _role ? p.role == _role : p.op == kOpStop;
     if (p.op != kOpStop && p.start < _roleTime) accepted = NO; // aimed at the screen before this role was ready
     NSString *action = nil;

@@ -7,17 +7,22 @@ static int gFail, gPass;
 static NSMutableArray<NSString *> *gLog; static NSArray *gChoices; static NSDictionary *gBegan; static NSScreen *gBeganOn;
 static void (^gFrame)(CGImageRef, NSString *); static void (^gHubError)(NSString *); static BOOL gInputOK = YES, gLinkOK = YES, gHubThrows;
 static void (^gKeys)(NSString *, int, int); static int gLinkRole = -1;
+static NSUInteger gDowns, gPackets; static BOOL gHasScroll; static id gScroll; // gHasScroll=NO の間は scrollStatus の無い Hub
 static NSScreen *gVScreen; static NSError *gVErr; static BOOL gOneX, gHold; static void (^gLate)(NSScreen *, NSError *);
 @implementation MKHub
 - (NSArray *)choices { return gChoices; }
 - (void)begin:(NSDictionary *)c screen:(NSScreen *)s frame:(void (^)(CGImageRef, NSString *))f error:(void (^)(NSString *))e { [gLog addObject:@"hub+"]; gBegan = c; gBeganOn = s; gFrame = f; gHubError = e; }
 - (BOOL)input:(NSString *)a x:(int)x y:(int)y { [gLog addObject:[NSString stringWithFormat:@"%@ %d,%d", a, x, y]]; return gInputOK; }
 - (void)stop { [gLog addObject:@"hub-"]; if (gHubThrows) [NSException raise:@"t" format:@"t"]; }
+- (BOOL)respondsToSelector:(SEL)s { return s == @selector(scrollStatus) ? gHasScroll : [super respondsToSelector:s]; }
+- (NSString *)scrollStatus { if (!gHasScroll) [NSException raise:@"t" format:@"確かめずに呼んだ"]; return gScroll; }
 @end
 @implementation MKLink
 - (BOOL)start:(void (^)(NSString *, int, int))h { [gLog addObject:@"link+"]; gKeys = h; return gLinkOK; }
 - (void)setRole:(int)r { gLinkRole = r; }
 - (void)stop { [gLog addObject:@"link-"]; }
+- (NSUInteger)downCount { return gDowns; }
+- (NSUInteger)packetCount { return gPackets; }
 @end
 @implementation VPDisplay { BOOL _allow; }
 - (BOOL)allowsOneXFallback { return _allow; }
@@ -74,6 +79,7 @@ static void PNG(CGImageRef i, NSString *dir, NSString *n) { OK([[[[NSBitmapImage
 static CGImageRef gGood; // 1440x1976
 static void Reset(void) {
     gLog = [NSMutableArray new]; gBegan = nil; gBeganOn = nil; gFrame = nil; gHubError = nil; gKeys = nil; gLinkRole = -1; gInputOK = gLinkOK = YES; gHubThrows = NO;
+    gDowns = gPackets = 0; gHasScroll = NO; gScroll = nil;
     gVErr = nil; gOneX = gHold = NO; gLate = nil; gEnvMsg = nil; gLeft = nil; gHaveSC = gHaveAX = YES;
     gFakes = @[Fake(1, @"内蔵Retina", 0, 1512, 982, 2), Fake(2, @"KVM", 1512, 2560, 1440, 1)];
     gChoices = @[Ch(1, 10, 100, @"Rex"), Ch(2, 20, 200, @"資料 - Chrome"), Ch(2, 20, 201, @"資料 - Chrome"), Ch(3, 30, 300, @"Claude")];
@@ -231,6 +237,24 @@ static void PanelPNG(MKController *c, NSString *dir, NSString *n, NSAppearanceNa
     OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:n] atomically:YES]);
     OK(NSWidth(v.bounds) == kPanelW && v.fittingSize.width <= kPanelW + 0.5 && fabs(v.fittingSize.height - NSHeight(v.bounds)) <= 1); // 切れや余りが無い
 }
+static BOOL Fits(NSTextField *l) { return [l.cell cellSizeForBounds:NSMakeRect(0, 0, NSWidth(l.frame), 9999)].height <= NSHeight(l.frame); }
+static void status(NSString *dir) { // 左余白と操作パネルの受信状況
+    MKController *c = Ready(); [c refresh]; OK(c.receiver.hidden && !c.statusLabel);
+    [c go:nil]; NSTextField *l = c.statusLabel; NSString *(^T)(void) = ^{ [c refresh]; return l.stringValue; };
+    OK(NSMinY(c.leftLabel.frame) >= NSMaxY(c.exitButton.frame) && NSMinY(l.frame) >= NSMaxY(c.leftLabel.frame) && NSMaxY(l.frame) <= VMY && NSMinX(l.frame) >= 0 && NSMaxX(l.frame) <= VOX);
+    OK([T() containsString:@"受信キー  0\n有効な命令  0\n"] && [l.stringValue hasSuffix:@"情報なし"]); OK(!c.receiver.hidden && [c.receiver.stringValue containsString:@"情報なし"]);
+    gHasScroll = YES; for (id v in @[NSNull.null, @"", @" \n ", @42]) { gScroll = v == NSNull.null ? nil : v; OK([T() hasSuffix:@"まだありません"]); }
+    gScroll = @"下へ\n 送信済み "; gDowns = 1234567; gPackets = 123456; OK([T() hasSuffix:@"\n下へ 送信済み"] && Fits(l));
+    OK([l.stringValue containsString:@"受信キー  1234567\n有効な命令  123456\n"]); OK([c.receiver.stringValue isEqual:@"受信キー 1234567 / 有効な命令 123456\n最後のスクロール: 下へ 送信済み"]);
+    gScroll = [[@"" stringByPaddingToLength:46 withString:@"漢" startingAtIndex:0] stringByAppendingString:@"𠮷野家"]; OK([T() hasSuffix:@"漢…"] && Fits(l)); // 長くても枠内。文字の途中では切らない
+    Arm(c); OK([c.leftLabel.stringValue hasSuffix:@"iPadから操作できます"] && Fits(c.leftLabel) && Fits(l)); PanelPNG(c, dir, @"panel-status.png", NSAppearanceNameAqua);
+    gDowns++; [c.session second:CACurrentMediaTime()]; OK([l.stringValue containsString:@"1234568"]); // 毎秒の更新だけで数が進む
+    NSView *v = c.output.contentView; NSRect m = NSMakeRect(0, 0, VOX, 560); NSBitmapImageRep *b = [v bitmapImageRepForCachingDisplayInRect:m]; [v cacheDisplayInRect:m toBitmapImageRep:b];
+    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"status-margin.png"] atomically:YES]);
+    c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; OK([l.stringValue isEqual:@"iPadからの受信\n停止中"] && c.receiver.hidden);
+    [c stop:nil]; OK(!c.statusLabel && c.receiver.hidden && !c.session.downCount && !c.session.packetCount);
+    c = Ready(); [c preview:nil]; OK(!c.statusLabel && c.receiver.hidden); [c stop:nil];
+}
 static void panel(NSString *dir) {
     Reset(); gHaveSC = gHaveAX = NO; MKController *c = [MKController new]; PanelPNG(c, dir, @"panel-permission.png", NSAppearanceNameAqua);
     c = Ready(); PanelPNG(c, dir, @"panel-ready.png", NSAppearanceNameAqua);
@@ -241,7 +265,7 @@ int main(int n, char **v) {
         gHeadless = YES; [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         gScreens = TScreens; gFacts = TFacts; gEnv = TEnv; gSupport = TSupport; gLab = TLab; gSC = TSC; gAX = TAX; gAskSC = TAskSC; gAskAX = TAskAX;
         NSString *dir = n > 1 ? @(v[1]) : @"."; gGood = Img(VPW, VPH);
-        geometry(dir); screens(); choices(); live(dir); failures(); virtualDisplay(); panel(dir);
+        geometry(dir); screens(); choices(); live(dir); failures(); virtualDisplay(); status(dir); panel(dir);
         for (NSWindow *w in NSApp.windows) OK(!w.visible);
         printf("%s 成功 %d 失敗 %d\n", gFail ? "NG" : "OK", gPass, gFail);
     }
