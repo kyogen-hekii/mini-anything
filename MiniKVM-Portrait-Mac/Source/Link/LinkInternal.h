@@ -2,12 +2,14 @@
 #import "Link.h"
 #import <Carbon/Carbon.h>
 
-enum { MKLinkKeyCount = 17, MKLinkPrefix = 16 }; // key index 0..15 = nibble, 16 = Q
+enum { MKLinkKeyCount = 18, MKLinkPrefix = 16, MKLinkFlowPrefix = 17 }; // key index 0..15 = nibble, 16 = Q, 17 = C (optional)
 
 typedef struct { int op, role, x, y; NSTimeInterval start; } MKLinkPacket;
 
 // Pure state machine: no Carbon, no clock, no callbacks.
+// One parser reads one kind of packet but is given every key: the other prefix ends whatever it had.
 @interface MKLinkParser : NSObject
+- (instancetype)initWithPrefix:(int)prefix; // MKLinkPrefix (same as init) or MKLinkFlowPrefix
 // t = when the key was pressed, now = when it is handled. YES when a valid packet completes.
 - (BOOL)press:(int)key time:(NSTimeInterval)t now:(NSTimeInterval)now packet:(MKLinkPacket *)packet;
 - (void)release:(int)key;
@@ -16,7 +18,9 @@ typedef struct { int op, role, x, y; NSTimeInterval start; } MKLinkPacket;
 
 // Ten letters for a packet, nil when it is not encodable.
 NSString *MKLinkEncode(int op, int role, int x, int y);
-NSString *MKLinkActionName(int op); // nil for the text opcodes 10..12
+// Six letters: C, role, floor(u*16/1440), floor(v*16/1976), step, check. Grid clamped to 0..15. nil for a bad role or step.
+NSString *MKLinkEncodeFlow(int role, double u, double v, int step);
+NSString *MKLinkActionName(int op); // nil for the text opcodes 10..12. 16..31 = flow0..flow15, internal, never on the wire
 int MKLinkKeyForLetter(unichar letter); // -1 when not in the protocol
 
 // Every system call Link makes, replaceable so tests never register a real key.

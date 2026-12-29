@@ -19,7 +19,17 @@ static void *StubSym(void *handle, const char *name) {
     return strcmp(name, "CGEventSetWindowLocation") ? dlsym(handle, name) : (void *)StubSetPoint;
 }
 #define dlsym StubSym
+
+static double gClock; // the Hub's time when set by hand, 0 for the real one
+@interface NSProcessInfo (TestClock)
+@property (readonly) NSTimeInterval testUptime;
+@end
+@implementation NSProcessInfo (TestClock)
+- (NSTimeInterval)testUptime { return gClock > 0 ? gClock : self.systemUptime; }
+@end
+#define systemUptime testUptime
 #import "Hub.m"
+#undef systemUptime
 
 static int gFail, gCount;
 #define CHECK(ok, name) do { BOOL pass = (ok); gCount++; if (!pass) gFail++; printf("%s %s\n", pass ? "ok  " : "FAIL", name); } while (0)
@@ -321,9 +331,11 @@ static void TestScroll(void) {
     [h input:@"down" x:720 y:988]; Spin(0.4);
     CHECK(up > 0 && Match(w, @"BC+E") && ScrollSum(w) == up - 160, "reverse: old rest dropped, one end");
     Clear(w);
-    [h input:@"up" x:720 y:988]; Spin(0.06); [h input:@"up" x:720 y:1200]; Spin(0.4);
-    CHECK(Match(w, @"BC*EBC+E") && ScrollSum(w) == 320 && Near(CGEventGetLocation(Event(w, 0)), CGPointMake(500.25, 500.25)) &&
-          Near(w.locals.lastObject.pointValue, CGPointMake(360.25, 600.25)), "another place: first gesture ended where it began, then a new one");
+    [h input:@"up" x:720 y:988]; Spin(0.06);
+    int part = ScrollSum(w);
+    [h input:@"up" x:720 y:1200]; Spin(0.4);
+    CHECK(part > 0 && part < 160 && Match(w, @"BC*EBC+E") && ScrollSum(w) == part + 160 && Near(CGEventGetLocation(Event(w, 0)), CGPointMake(500.25, 500.25)) &&
+          Near(w.locals.lastObject.pointValue, CGPointMake(360.25, 600.25)), "another place: first gesture ended where it began, old rest dropped, then a new one");
     Clear(w);
     [h input:@"fastUp" x:720 y:988]; Spin(0.06); [h input:@"tap" x:720 y:988];
     ok = [h.scrollStatus isEqual:@"中断（一部送信済み）：別の操作がありました"];
@@ -386,6 +398,266 @@ static void TestScroll(void) {
     [h input:@"up" x:720 y:988]; Spin(0.4);
     CHECK(CGPointEqualToPoint(w.now.origin, CGPointMake(-1360, -294)) && Match(w, @"BC+E") && ScrollSum(w) == 160 &&
           Aimed(w, CGPointMake(-999.75, 200.25), CGPointMake(360.25, 494.25)), "negative display: window point stays positive and exact");
+    [h stop];
+}
+
+static int Delta(FakeWorld *w, NSUInteger i) { return (int)CGEventGetIntegerValueField(Event(w, i), kCGScrollWheelEventPointDeltaAxis1); }
+
+#define kMoved (kMKFlowTime + 0.045)              // all of a packet is posted, its gesture still open
+#define kDone (kMKFlowTime + kMKFlowWait + 0.125) // its gesture is closed too
+
+// Speeds are per tick, 1 being even. join is the slowest tick in which a packet came, low the slowest of the others, high
+// the fastest of all.
+typedef struct { double low, high, join, left, over; int still, ticks; } Pace;
+
+static double Curve(double t, double even) { // MKGlide for any timing
+    double speed = 2 / (1 + even);
+    t = fmin(1, fmax(0, t));
+    return t < even ? speed * t : 1 - speed * (1 - t) * (1 - t) / (2 * (1 - even));
+}
+
+// Packets this far apart in one direction, seen at exact 60 Hz ticks. The arithmetic runs for any timing; with a Hub,
+// its real input: and scrollTick run beside it on a hand-set clock and must post the same at every tick. The Hub always gets
+// a packet at the packet's own time; "on" is whether the motion then goes on from the tick before it, as the Hub's does.
+static Pace Train(double gap, double time, double flat, BOOL on, MKHub *h, FakeWorld *w, BOOL *ok) {
+    static const int packets = 40, warm = 5, size = 216; // flow15 in points
+    Pace r = { .low = 1e9, .join = 1e9 };
+    double start = MKNow(), total = 0, began = 0, even = size / (gap * 60), end = (packets - 1) * gap, closed = 0;
+    int fed = 0, sent = 0, sum = 0;
+    if (h) Clear(w);
+    for (int k = 1; k / 60.0 < end + 0.5; k++) {
+        double now = start + k / 60.0;
+        BOOL joined = NO;
+        for (; fed < packets && fed * gap < k / 60.0 - 1e-9; fed++) {
+            joined = YES;
+            if (fed > warm) r.left = fmax(r.left, (double)(fed * size - sum) / size);
+            total = fmin(1200, total - sent + size);
+            sent = 0;
+            double at = start + fed * gap, tick = start + (k - 1) / 60.0;
+            began = on && sum && at - began < time ? fmax(tick, at - 1 / 60.0) : at;
+            if (h) { gClock = at; *ok = *ok && [h input:@"flow15" x:765 y:1049]; }
+        }
+        int want = (int)lround(total * Curve((now - began) / time, flat / time)), d = want - sent;
+        sent = want;
+        sum += d;
+        if (h && !closed) {
+            gClock = now;
+            [h scrollTick];
+            *ok = *ok && ScrollSum(w) == sum;
+            if (Match(w, @"BC*E")) closed = k / 60.0 - end;
+        }
+        if (d) r.over = k / 60.0 - end;
+        if (fed <= warm || fed == packets) continue;
+        r.ticks++;
+        r.still += !d;
+        if (joined) r.join = fmin(r.join, d / even);
+        else r.low = fmin(r.low, d / even);
+        r.high = fmax(r.high, d / even);
+    }
+    gClock = 0;
+    double frame = 1 / 60.0 + 1e-9;
+    if (h) *ok = *ok && sum == packets * size && Match(w, @"BC+E") && r.over <= time + frame && closed > 0 && closed <= time + kMKFlowWait + frame;
+    return r;
+}
+
+static void Show(const char *name, Pace r) {
+    printf("       %s speed %3.0f to %3.0f%%, where a packet joins from %3.0f%%, still %d of %d ticks, leftover %4.1f%% of a packet, over %3.0f ms after the last\n",
+           name, r.low * 100, r.high * 100, r.join * 100, r.still, r.ticks, r.left * 100, r.over * 1000);
+}
+
+// The first tick after a second packet, on a hand-set clock: how far back the motion starts, and what it takes over.
+static void TestJoin(MKHub *h, FakeWorld *w) {
+    static const struct { const char *name; __unsafe_unretained NSString *first, *second; int x, ticks, size; double wait, back; BOOL rest; } c[] = {
+        { "join, same way: goes on from the last tick", @"flow15", @"flow15", 765, 3, 216, 0.010, 0.010, YES },
+        { "join after a late tick: from one frame ago at most", @"flow15", @"flow15", 765, 3, 216, 0.080, 1 / 60.0, YES },
+        { "join, all moved but still open: starts now, no jump", @"flow15", @"flow15", 765, 11, 216, 0.010, 0, YES },
+        { "join, reversed: starts now, no jump", @"flow15", @"flow7", 765, 3, -216, 0.010, 0, NO },
+        { "join, another pane: starts now, no jump", @"flow15", @"flow15", 1100, 3, 216, 0.010, 0, NO },
+        { "join of old scrolls: starts now, as before", @"up", @"up", 765, 3, 160, 0.010, 0, YES },
+        { "old scroll after flow: starts now, as before", @"flow15", @"up", 765, 3, 160, 0.010, 0, NO },
+    };
+    for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
+        Clear(w);
+        double t = gClock = MKNow(), since = 0.005;
+        BOOL ok = [h input:c[i].first x:765 y:1049];
+        for (int k = 1; k <= c[i].ticks; k++) { gClock = t + k / 60.0; [h scrollTick]; }
+        int before = ScrollSum(w), first = [c[i].first isEqual:@"up"] ? 160 : 216, total = c[i].size + (c[i].rest ? first - before : 0);
+        gClock += c[i].wait;
+        ok = ok && before > 0 && [h input:c[i].second x:c[i].x y:1049] && ScrollSum(w) == before;
+        gClock += since;
+        [h scrollTick];
+        double age = c[i].back + since;
+        int d = ScrollSum(w) - before, want = (int)lround(total * ([c[i].second isEqual:@"up"] ? MKEase(age / 0.18) : MKGlide(age / kMKFlowTime)));
+        t = gClock;
+        for (int k = 1; k <= 30; k++) { gClock = t + k / 60.0; [h scrollTick]; }
+        gClock = 0;
+        if (d != want) printf("     moved %d, not %d\n", d, want);
+        CHECK(ok && d == want && ScrollSum(w) == before + total && [Phases(w) hasSuffix:@"E"], c[i].name);
+    }
+}
+
+// Smooth scroll. 765,1049 is the center of grid cell 8,8.
+static void TestFlow(void) {
+    const double even = kMKFlowEven / kMKFlowTime;
+    double worst = 0, step = 1.0 / 75, speed = 2 / (1 + even), last = 0;
+    BOOL ok = MKGlide(0) == 0 && MKGlide(1) == 1 && MKGlide(9) == 1 && MKGlide(-1) == 0;
+    for (int i = 1; i <= 75; i++) {
+        double g = MKGlide(i * step), d = g - last;
+        ok = ok && d > 0;
+        if (i * step <= even + 1e-9) worst = fmax(worst, fabs(d - step * speed)); else ok = ok && d < step * speed;
+        last = g;
+    }
+    CHECK(ok && worst < 1e-9, "glide: even for the first part, then slows, ends exactly");
+
+    FakeWorld *w = [FakeWorld new];
+    MKHub *h = Start(w, 1.0);
+    for (NSNumber *n in @[ @0.112, @0.120, @0.128, @0.140 ]) {
+        double gap = n.doubleValue;
+        ok = YES;
+        Pace old = Train(gap, 0.150, 0.130, NO, nil, nil, NULL), now = Train(gap, kMKFlowTime, kMKFlowEven, YES, h, w, &ok);
+        printf("     packets every %.0f ms\n", gap * 1000);
+        Show("before", old); Show("after ", now);
+        CHECK(ok, "steady train: one gesture, exact total, over in time");
+        CHECK(!now.still && now.low > 0.85 && now.high < 1.25 && now.left < 0.5, "steady train: no stall or slowdown between packets, nothing piles up");
+        CHECK(now.join > 0.8 && old.join < 0.8, "steady train: no slowdown where a packet joins, unlike before");
+    }
+    TestJoin(h, w);
+    static const int size[8] = { 12, 24, 48, 80, 128, 192, 288, 432 };
+    ok = YES;
+    for (int i = 0; i < 16; i++) { // 720x988 points show 1440x1976 pixels, so a point is two pixels
+        Clear(w);
+        ok = ok && [h input:[NSString stringWithFormat:@"flow%d", i] x:765 y:1049];
+        Spin(kDone);
+        BOOL right = ScrollSum(w) == (i < 8 ? -size[i & 7] : size[i & 7]) / 2 && Match(w, @"BC*E");
+        if (!right) printf("     flow%d gave %d %s\n", i, ScrollSum(w), Phases(w).UTF8String);
+        ok = ok && right && [h.scrollStatus isEqual:@"送信済み（動いたかは未確認）"];
+    }
+    CHECK(ok, "flow: 16 steps, exact points, 0-7 later, 8-15 earlier, one gesture each");
+    CHECK(Aimed(w, CGPointMake(522.75, 530.75), CGPointMake(382.75, 524.75)), "flow: window, process, point, no modifiers");
+
+    Clear(w);
+    ok = YES;
+    for (NSString *bad in @[ @"flow", @"flow16", @"flow00", @"flow01", @"flow-1", @"flow+1", @"flow1 ", @" flow1", @"flow1\n", @"Flow1", @"FLOW1",
+                             @"flow1.0", @"flow１", @"flow1x", @"flow\0001", @"flow100" ]) ok = ok && ![h input:bad x:765 y:1049];
+    ok = ok && ![h input:@"flow1" x:1440 y:0] && ![h input:@"flow1" x:0 y:-1];
+    Spin(0.2);
+    CHECK(ok && w.events.count == 0, "flow: only the 16 exact names, only inside");
+
+    Clear(w);
+    [h input:@"flow7" x:765 y:1049]; Spin(kMoved);
+    ok = ScrollSum(w) == -216 && Match(w, @"BC+");
+    Spin(kDone - kMoved);
+    CHECK(ok && Match(w, @"BC+E") && ScrollSum(w) == -216, "flow: moved within its time, closed a little later");
+
+    // Trains on the real clock.
+    Clear(w);
+    ok = YES;
+    for (int i = 0; i < 9; i++) { ok = ok && [h input:@"flow2" x:765 y:1049]; if (i) ok = ok && [h.scrollStatus isEqual:@"送信中"]; Spin(0.111); }
+    int sum = ScrollSum(w);
+    Spin(kDone);
+    CHECK(ok && sum <= -8 * 24 && Match(w, @"BC+E") && ScrollSum(w) == -9 * 24, "train: one gesture, exact total, never behind by a packet");
+    Clear(w);
+    for (int i = 0; i < 9; i++) { if (i != 4) [h input:@"flow10" x:765 y:1049]; Spin(0.09); }
+    Spin(kDone);
+    CHECK(Match(w, @"BC+E") && ScrollSum(w) == 8 * 24, "train: a lost packet does not split it");
+    Clear(w);
+    for (int i = 0; i < 4; i++) [h input:@"flow15" x:765 y:1049];
+    Spin(kMoved);
+    CHECK(ScrollSum(w) == 4 * 216 && Match(w, @"BC+"), "burst: summed, still over within the time of one packet");
+    Spin(kDone - kMoved);
+
+    // Reversing.
+    Clear(w);
+    [h input:@"flow7" x:765 y:1049]; Spin(0.05);
+    NSUInteger n = w.events.count;
+    sum = ScrollSum(w);
+    [h input:@"flow8" x:765 y:1049]; Spin(kDone);
+    ok = sum < 0 && sum > -216 && ScrollSum(w) == sum + 6 && Match(w, @"BC+E");
+    for (NSUInteger i = n; i < w.events.count; i++) ok = ok && Delta(w, i) >= 0;
+    CHECK(ok, "reverse: old rest dropped at once, 12 px the other way, one gesture");
+
+    // Another cell, and a change between flow and the old scroll actions.
+    Clear(w);
+    [h input:@"flow3" x:765 y:1049]; Spin(0.05);
+    sum = ScrollSum(w);
+    [h input:@"flow3" x:765 y:1172]; Spin(kDone);
+    CHECK(sum < 0 && sum > -40 && Match(w, @"BC*EBC*E") && ScrollSum(w) == sum - 40 && Near(CGEventGetLocation(Event(w, 0)), CGPointMake(522.75, 530.75)) &&
+          Near(w.locals.lastObject.pointValue, CGPointMake(382.75, 586.25)), "another cell: ended where it began, old rest dropped");
+    // A fast scroll in one pane, then a tiny one the same way in the pane beside it.
+    Clear(w);
+    [h input:@"flow7" x:765 y:1049]; Spin(0.05);
+    n = w.events.count;
+    sum = ScrollSum(w);
+    [h input:@"flow0" x:1100 y:1049]; Spin(kDone);
+    ok = sum < 0 && sum > -216 && Match(w, @"BC*EBC*E") && ScrollSum(w) == sum - 6;
+    for (NSUInteger i = 0; i < w.events.count; i++) // event n is the end of the first gesture
+        ok = ok && Near(CGEventGetLocation(Event(w, i)), i <= n ? CGPointMake(522.75, 530.75) : CGPointMake(690.25, 530.75));
+    CHECK(ok, "another pane, same direction: only its own 12 px arrive there");
+    Clear(w);
+    [h input:@"fastUp" x:765 y:1049]; Spin(0.06); [h input:@"flow8" x:765 y:1049];
+    sum = ScrollSum(w);
+    Spin(kDone);
+    CHECK(sum > 0 && sum < 590 && Match(w, @"BC*EBC*E") && ScrollSum(w) == sum + 6, "flow after an old scroll: old rest dropped");
+    Clear(w);
+    [h input:@"flow15" x:765 y:1049]; Spin(0.05); [h input:@"up" x:765 y:1049];
+    sum = ScrollSum(w);
+    Spin(0.4);
+    CHECK(sum > 0 && sum < 216 && Match(w, @"BC*EBC*E") && ScrollSum(w) == sum + 160, "old scroll after flow: as before");
+
+    // Other actions, and refusals.
+    Clear(w);
+    [h input:@"flow7" x:765 y:1049]; Spin(0.05); [h input:@"tap" x:765 y:1049];
+    ok = [h.scrollStatus isEqual:@"中断（一部送信済み）：別の操作がありました"] && ![h input:@"flow7" x:765 y:1049] && [h.scrollStatus isEqual:@"拒否：ボタンを操作中です"];
+    Spin(0.2);
+    n = w.events.count;
+    ok = ok && n > 3 && CGEventGetType(Event(w, n - 1)) == kCGEventLeftMouseUp && CGEventGetType(Event(w, n - 2)) == kCGEventLeftMouseDown;
+    [w.events removeObjectsInRange:NSMakeRange(n - 2, 2)];
+    CHECK(ok && Match(w, @"BC*E") && ScrollSum(w) > -216, "tap during flow: ended first, rest dropped, flow refused while held");
+    Clear(w);
+    [h input:@"flow7" x:765 y:1049]; Spin(0.05); [h input:@"flow99" x:765 y:1049]; Spin(kDone);
+    CHECK(Match(w, @"BC*E") && ScrollSum(w) > -216, "unknown name during flow: stops it");
+
+    [[h valueForKey:@"_health"] invalidate]; // as in TestScroll: the tick alone must notice
+    int raises = w.raises;
+    for (int i = 0; i < 7; i++) {
+        CGRect was = w.now;
+        Clear(w);
+        ok = [h input:@"flow7" x:765 y:1049];
+        if (i != 5) Spin(i == 6 ? kMoved : 0.05); // 5: before the first tick, 6: all sent, still open
+        n = w.events.count;
+        if (i == 0 || i > 4) w.focusValue = 0;
+        if (i == 1) w.focusValue = -1;
+        if (i == 2) w.covered = YES;
+        if (i == 3) w.now = CGRectOffset(was, 30, 0);
+        if (i == 4) w.block = @"lock";
+        Spin(0.04);
+        w.focusValue = 1; w.covered = NO; w.now = was; w.block = nil;
+        Spin(kDone);
+        ok = ok && w.events.count == n && (i == 5 ? n == 0 : Match(w, @"BC*")) && [h.scrollStatus hasPrefix:@"中断"];
+        Clear(w);
+        ok = ok && [h input:@"flow8" x:765 y:1049]; Spin(kDone);
+        CHECK(ok && Match(w, @"BC*E") && ScrollSum(w) == 6, ((const char *[]){"flow, focus lost: silent, no resume, next one is new", "flow, system dialog",
+              "flow, covered", "flow, moved", "flow, locked", "flow, focus lost before the first tick", "flow, focus lost while waiting for the next packet"})[i]);
+    }
+    CHECK(w.raises == raises, "flow: interruption never raises the target");
+    Clear(w);
+    w.focusValue = -1; ok = ![h input:@"flow1" x:765 y:1049] && [h.scrollStatus isEqual:@"拒否：対象ウィンドウが前面にありません"];
+    w.focusValue = 1; w.covered = YES; ok = ok && ![h input:@"flow1" x:765 y:1049] && [h.scrollStatus isEqual:@"拒否：別の表示が重なっています"];
+    w.covered = NO; w.block = @"lock"; ok = ok && ![h input:@"flow1" x:765 y:1049] && [h.scrollStatus isEqual:@"拒否：ウィンドウの状態を確認できません"];
+    w.block = nil; Spin(0.2);
+    CHECK(ok && w.events.count == 0, "flow refused: dialog, covered, locked");
+    [h input:@"flow7" x:765 y:1049]; Spin(0.05); [h stop];
+    n = w.events.count;
+    ok = Match(w, @"BC*E") && ![h input:@"flow7" x:765 y:1049] && [h.scrollStatus isEqual:@"拒否：接続中ではありません"];
+    Spin(0.2);
+    CHECK(ok && w.events.count == n, "stop during flow: ended once, then refused");
+
+    // 900x988 points are shown as 1440x1581 pixels: 12 pixels are 7.4991 points.
+    w = [FakeWorld new]; w.minWidth = 900;
+    h = Start(w, 1.0);
+    for (int i = 0; i < 9; i++) { [h input:@"flow0" x:765 y:1049]; Spin(0.111); }
+    Spin(kDone);
+    CHECK(Match(w, @"BC+E") && ScrollSum(w) == (int)lround(-9 * 12 * 988.0 / 1581) && ScrollSum(w) != -9 * 7, "train of 12 px: parts of a point are carried");
     [h stop];
 }
 
@@ -503,6 +775,7 @@ int main(void) {
         h = Start(w, 0.6);
         CHECK(gErrors == 1 && gFrames == 0 && w.raises == 0 && w.captures == 0 && CGRectEqualToRect(w.now, kOriginal), "identity changed: begin fails, nothing touched");
         TestScroll();
+        TestFlow();
         TestLatest();
         printf("%d checks, %d failed\n", gCount, gFail);
     }

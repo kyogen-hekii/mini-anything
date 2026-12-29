@@ -93,7 +93,8 @@ int main(void) {
 
         // Choices reach the Hub untouched, through the panel
         MKController *c = [MKController new]; MKSession *s = c.session; s.openView = ^BOOL(MKRequest *r) { return YES; };
-        for (int i = 0; i < 3; i++) [c.windows[i] selectItemAtIndex:1];
+        for (int i = 0; i < 3; i++) CHECK(c.windows[i].selectedItem.representedObject == gChoices[i], "a sole candidate is selected by default");
+        CHECK(s.state == MKIdle && gHubs.count == 0, "selecting by default never starts anything");
         [c reloadChoices:nil]; [c go:nil];
         CHECK(gHubs.count == 1 && gHubs[0]->_got == gChoices[0], "Hub gets the very same dictionary, extra fields included");
 
@@ -104,7 +105,7 @@ int main(void) {
         CHECK(Arm(s), "armed for Rex");
 
         // Pass-through
-        for (NSString *b in @[@"秘密の文章", @"stop", @"rex", @"゙か", emoji96]) {
+        for (NSString *b in @[@"秘密の文章", @"stop", @"rex", @"flow3", @"゙か", emoji96]) {
             NSString *a = T(Assemble(b, 1)); [rex->_in removeAllObjects]; Send(a, 0, 0); Spin(0.01);
             CHECK(rex->_in.count == 1 && [rex->_in[0] isEqual:(@[T(b), @0, @0])], "text delivered once, unchanged");
             CHECK(s.state == MKLive && s.role == 1 && gHubs.count == 1, "text never acts as a command");
@@ -118,6 +119,8 @@ int main(void) {
         CHECK(![s.message containsString:@"秘密"] && [s.message containsString:@"出力しています"], "message recovers without the text");
         [rex->_in removeAllObjects]; Send(@"tap", 1439, 1975); Send(@"tap", 1440, 0); Send(@"up", 0, -1);
         CHECK(rex->_in.count == 1, "ordinary actions keep their bounds");
+        [rex->_in removeAllObjects]; Send(@"flow15", 1395, 1914); Send(@"flow16", 45, 61); Send(@"flow07", 45, 61); Send(@"flow", 45, 61);
+        CHECK([rex->_in isEqual:(@[@[@"flow15", @1395, @1914]])], "only exact short scroll names pass, on a Link without flowAvailable too");
 
         // Role change: the old Hub gets nothing more, the new one only after arming
         [rex->_in removeAllObjects]; Send(@"web", 0, 0); Spin(0.02);
@@ -139,6 +142,7 @@ int main(void) {
         MKRequest *r = [c makeRequest:YES]; CHECK(r.choices[@1] == old && r.choices[@2] == gChoices[1], "request holds the stored choice");
         r.role = 1; [s start:r]; CHECK(s.state == MKIdle && gHubs.count == 2, "changed identity refuses to start");
         [c reloadChoices:nil]; CHECK(!c.windows[0].selectedItem.representedObject && c.windows[1].selectedItem.representedObject == gChoices[1], "changed identity needs a new choice");
+        [c reloadChoices:nil]; CHECK(!c.windows[0].selectedItem.representedObject && ![c makeRequest:YES].choices[@1], "a lost choice is never replaced by the sole candidate");
         CHECK(MKSame(@{@"role": @1, @"pid": @2, @"wid": @3}, @{@"role": @1, @"pid": @2, @"wid": @3, @"title": @"x"}) && !MKSame(nil, nil), "choices without an identifier still match");
 
         CHECK(!c.panel.visible && !c.output, "no window was shown");

@@ -44,5 +44,15 @@
   ],
   "text": [
     {"role": 1, "text": "あ𠮷A", "packets": ["QOBAENEDSP", "QPBAAEAFDF", "QPBADAPPLP", "QPBAAAAFBS", "QSBAENEDSF"]}
+  ],
+  "flowPrefix": "C",
+  "flowNibbles": ["role", "min(15,floor(u*16/1440))", "min(15,floor(v*16/1976))", "step", "checksum of these four, same rule"],
+  "flowMaxElapsedMs": 350,
+  "flow": [
+    {"action": "flow0",  "role": 1, "u": 0,    "v": 0,    "x": 45,   "y": 61,   "keys": "CBAAAM"},
+    {"action": "flow7",  "role": 2, "u": 720,  "v": 988,  "x": 765,  "y": 1049, "keys": "CDMMLB"},
+    {"action": "flow8",  "role": 1, "u": 100,  "v": 1500, "x": 135,  "y": 1543, "keys": "CBBSMZ"},
+    {"action": "flow15", "role": 3, "u": 1439, "v": 1975, "x": 1395, "y": 1914, "keys": "CEZZZA"},
+    {"action": "flow15", "role": 3, "u": 1440, "v": 1976, "x": 1395, "y": 1914, "keys": "CEZZZA"}
   ]
 }

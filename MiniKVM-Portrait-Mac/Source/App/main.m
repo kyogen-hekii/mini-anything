@@ -1,4 +1,4 @@
-// MiniKVM Portrait 0.2.1- 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
+// MiniKVM Portrait 0.3.0 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
 // 起動しただけでは何も取得・移動・登録しない。利用者が窓を選んで開始した間だけ動く。
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -24,9 +24,13 @@
 @property (nonatomic, readonly) NSUInteger downCount, packetCount;
 @end
 #endif
+@protocol MKFlowLink <NSObject> // 短いスクロール (flow0〜flow15) に対応した Link だけが持つ。必ず respondsToSelector で確かめてから読む
+@optional
+@property (nonatomic, readonly) BOOL flowAvailable;
+@end
 
 #pragma mark - 幾何と合成 (左上原点・物理ピクセル。Final/Release/main.m と同じ配置)
-enum { VPW = 1440, VPH = 1976, VOW = 2560, VOH = 1440, VOX = 292, VMX = 96, VMY = 512, VMW = 64, VMH = 48, MKSX = 2352 };
+enum { VPW = 1440, VPH = 1976, VOW = 2560, VOH = 1440, VOX = 292, VMX = 96, VMY = 512, VMW = 64, VMH = 48, MKSX = 2352, MKCY = 800 };
 static const uint32_t kMargin = 0xFF0B0D10, kBlank = 0xFF1A1D22;
 static const uint32_t kMarker[8] = {0xFF00FFFF, 0xFFFF00FF, 0xFFFFFF00, 0xFF00FF00, 0xFF0000FF, 0xFFFF0000, 0xFFFFFFFF, 0xFF00FFFF};
 static const uint32_t kRoleColor[4] = {0, 0xFFFF0000, 0xFF00FF00, 0xFF0000FF}; // Rex 赤, Web 緑, Claude 青
@@ -39,13 +43,17 @@ __unused static inline CGPoint VPToPortrait(CGPoint xy) { return CGPointMake(xy.
 static void MKBlock(uint32_t *dst, int x0, int y0, uint32_t c) {
     for (int y = 0; y < VMH; y++) for (int x = 0; x < VMW; x++) dst[(size_t)(y0 + y) * VOW + x0 + x] = c;
 }
-// 縦画像(BGRA)を右90度回転し x=292..2267 へ等倍配置。role が 1..3 の時だけ右の帯を描く。
-static void VPCompose(const uint32_t *src, uint32_t *dst, int role, int beat) {
+// 縦画像(BGRA)を右90度回転し x=292..2267 へ等倍配置。role が 1..3 の時だけ右の帯と、その下の対応表示を描く。
+// 対応表示は上から 黄 / 登録済みの役割 (mask の bit0 Rex=赤, bit1 Chrome=緑, bit2 Claude=青) / 短いスクロール (可=水色, 不可=赤紫) / 黄。
+static void VPCompose(const uint32_t *src, uint32_t *dst, int role, int beat, int mask, BOOL flow) {
     for (size_t i = 0; i < (size_t)VOW * VOH; i++) dst[i] = kMargin;
     for (int b = 0; b < 8; b++) MKBlock(dst, VMX, VMY + b * VMH, kMarker[b]);
     if (role >= 1 && role <= 3) {
         const uint32_t s[5] = {0xFFFF00FF, 0xFF00FFFF, kRoleColor[role], beat & 1 ? 0xFF101010 : 0xFFFFFFFF, 0xFF00FFFF};
         for (int b = 0; b < 5; b++) MKBlock(dst, MKSX, VMY + b * VMH, s[b]);
+        const uint32_t roles = 0xFF000000 | (mask & 1 ? 0xFF0000 : 0) | (mask & 2 ? 0x00FF00 : 0) | (mask & 4 ? 0x0000FF : 0);
+        const uint32_t e[4] = {0xFFFFFF00, roles, flow ? 0xFF00FFFF : 0xFFFF00FF, 0xFFFFFF00};
+        for (int b = 0; b < 4; b++) MKBlock(dst, MKSX, MKCY + b * VMH, e[b]);
     }
     const int B = 32;
     for (int ub = 0; ub < VPW; ub += B)
@@ -63,7 +71,7 @@ static CGColorSpaceRef VPSRGB(void) {
     dispatch_once(&o, ^{ s = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); });
     return s;
 }
-static CGImageRef VPComposeImage(CGImageRef img, CGColorSpaceRef outSpace, int role, int beat) CF_RETURNS_RETAINED {
+static CGImageRef VPComposeImage(CGImageRef img, CGColorSpaceRef outSpace, int role, int beat, int mask, BOOL flow) CF_RETURNS_RETAINED {
     uint32_t *src = NULL, *dst = malloc((size_t)VOW * VOH * 4);
     if (!dst) return NULL;
     if (img) {
@@ -78,7 +86,7 @@ static CGImageRef VPComposeImage(CGImageRef img, CGColorSpaceRef outSpace, int r
         CGContextDrawImage(c, CGRectMake(0, 0, VPW, VPH), img);
         CGContextRelease(c);
     }
-    VPCompose(src, dst, role, beat); free(src);
+    VPCompose(src, dst, role, beat, mask, flow); free(src);
     CGDataProviderRef p = CGDataProviderCreateWithData(NULL, dst, (size_t)VOW * VOH * 4, VPFree);
     CGImageRef r = CGImageCreate(VOW, VOH, 8, 32, VOW * 4, outSpace ?: VPSRGB(), kBGRA, p, NULL, false, kCGRenderingIntentDefault);
     CGDataProviderRelease(p);
@@ -178,6 +186,17 @@ static BOOL MKTextOK(NSString *a, int x, int y) {
         if (CFStringIsSurrogateHighCharacter(c) && (++i >= n || !CFStringIsSurrogateLowCharacter([a characterAtIndex:i]))) return NO;
     }
     return count <= 96;
+}
+
+// Hub へ渡してよい位置付きの操作。名前が完全に一致した時だけ YES (flow0〜flow15 は 0 埋めなしの十進)
+static BOOL MKPointAction(NSString *a) {
+    static NSSet *all; static dispatch_once_t o;
+    dispatch_once(&o, ^{
+        NSMutableSet *s = [NSMutableSet setWithArray:@[@"tap", @"right", @"up", @"down", @"fastUp", @"fastDown"]];
+        for (int i = 0; i < 16; i++) [s addObject:[NSString stringWithFormat:@"flow%d", i]];
+        all = [s copy];
+    });
+    return a && [all containsObject:a];
 }
 
 // Hub が最後のスクロールの要約を出せる時だけ読む (任意の - (NSString *)scrollStatus)。余白に収まる長さの1行へ整える。
@@ -314,16 +333,18 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
 }
 #pragma mark 合成と鼓動
 - (int)stripRole { return _link && _state == MKLive && _last ? _role : 0; } // 帯を出してよい時だけ役割を返す
+- (int)stripMask { int m = 0; for (int r = 1; r <= 3; r++) if (_request.choices[@(r)]) m |= 1 << (r - 1); return m; } // 開始時に登録した役割
+- (BOOL)stripFlow { id<MKFlowLink> l = (id<MKFlowLink>)_link; return [l respondsToSelector:@selector(flowAvailable)] && l.flowAvailable; }
 - (void)heartbeat { _beat ^= 1; if (self.stripRole) [self queue]; }
 - (void)queue { _dirty = YES; [self pump]; }
 - (void)pump { // 最新の1枚だけを処理し、遅れた分は捨てる
     if (!_dirty || _busy || _state == MKIdle) return;
     _dirty = NO;
     if (!_request.transport) { if (_onImage) _onImage(_last); return; }
-    _busy = YES; NSUInteger g = _gen; NSColorSpace *cs = _outSpace; int role = self.stripRole, beat = _beat;
+    _busy = YES; NSUInteger g = _gen; NSColorSpace *cs = _outSpace; int role = self.stripRole, beat = _beat, mask = self.stripMask; BOOL flow = self.stripFlow;
     CGImageRef i = CGImageRetain(_last);
     dispatch_async(_q, ^{
-        CGImageRef r = VPComposeImage(i, cs.CGColorSpace, role, beat); CGImageRelease(i);
+        CGImageRef r = VPComposeImage(i, cs.CGColorSpace, role, beat, mask, flow); CGImageRelease(i);
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_busy = NO;
             if (g == self->_gen && self->_state != MKIdle) {
@@ -367,7 +388,7 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
     NSUInteger r = [@[@"rex", @"web", @"claude"] indexOfObject:a];
     if (r != NSNotFound) { dispatch_async(dispatch_get_main_queue(), ^{ MKSession *S = w; if (S && S->_gen == g && S->_armed) [S switchTo:(int)r + 1]; }); return; }
     BOOL text = MKTextOK(a, x, y); // 本文は Hub へ渡すだけで、保存も記録も表示もしない
-    if (!text && (![@[@"tap", @"right", @"up", @"down", @"fastUp", @"fastDown"] containsObject:a] || x < 0 || y < 0 || x >= VPW || y >= VPH)) return;
+    if (!text && (!MKPointAction(a) || x < 0 || y < 0 || x >= VPW || y >= VPH)) return;
     BOOL done = [_hub input:a x:x y:y]; if (_state != MKLive) return;
     NSString *m = done ? [self liveText] : text ? @"文字を入力できませんでした。入力欄を選んでから送り直してください。" : @"その位置は操作できないため、何もしませんでした。";
     if (![m isEqual:_message]) { _message = m; [self changed]; }
@@ -504,6 +525,7 @@ static NSBox *MKCard(NSArray<NSView *> *rows, CGFloat width) {
 #pragma mark - 操作パネル
 static const CGFloat kPanelW = 500, kCardW = 460, kLabelW = 104, kFieldW = 312;
 static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
+enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。未選択か普通の窓 / 使わないと明示 / 選んだ窓が消えた
 @interface MKController : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (nonatomic) MKSession *session;
 @property (nonatomic) NSWindow *panel, *output;
@@ -511,6 +533,7 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
 @property (nonatomic) MKStopButton *exitButton;
 @property (nonatomic) NSTextField *leftLabel, *statusLabel;
 @property (nonatomic, readonly) NSTextField *receiver; // 操作パネル側の受信状況
+@property (nonatomic, readonly) NSTextField *registered; // 登録済みと未登録の役割
 @property (nonatomic, readonly) NSArray<NSPopUpButton *> *windows;
 @property (nonatomic, readonly) NSPopUpButton *outputs, *sources;
 @property (nonatomic, readonly) NSButton *goButton, *previewButton, *stopButton, *controlBox, *askSC, *askAX;
@@ -568,6 +591,9 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
     NSTextField *h1 = MKLabel(@"表示するウィンドウ", 13, NSFontWeightSemibold, nil); [h1.widthAnchor constraintEqualToConstant:kCardW - 32 - 8 - 70].active = YES;
     [rows addObject:MKRow(@[h1, _reload])];
     for (int r = 1; r <= 3; r++) { NSPopUpButton *b = [self popup:@selector(picked:)]; [p addObject:b]; [rows addObject:[self field:kRoleName[r] view:b]]; }
+    _registered = MKLabel(@"", 12, NSFontWeightMedium, nil);
+    NSTextField *how = MKLabel(@"候補が1つだけなら自動で選びます。外す時は「使わない」を選んでください。", 11, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    for (NSTextField *l in @[_registered, how]) { l.preferredMaxLayoutWidth = kCardW - 32; [l.widthAnchor constraintEqualToConstant:kCardW - 32].active = YES; [rows addObject:l]; }
     _windows = p; NSBox *win = MKCard(rows, kCardW);
     // 画面
     _outputs = [self popup:@selector(picked:)]; _sources = [self popup:@selector(picked:)];
@@ -598,21 +624,26 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
 - (void)add:(NSString *)t to:(NSPopUpButton *)p object:(id)o enabled:(BOOL)e {
     NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:t action:nil keyEquivalent:@""]; i.representedObject = o; i.enabled = e; [p.menu addItem:i];
 }
-// 同じ窓が残っていれば選択を保つ。消えていたら未選択へ戻し、似た窓へは切り替えない。
+// 同じ窓が残っていれば選択を保つ。消えていたら未選択へ戻し、選び直すまでは候補が1つでも自動では選ばない。
+// まだ何も選んでいない役割は、候補がちょうど1つの時だけ選ぶ。「使わない」は選び直すまで保つ。
 - (void)reloadChoices:(id)x {
     if (_session.state != MKIdle) return;
     NSArray<NSDictionary *> *all = [_session choices]; NSMutableArray *lost = [NSMutableArray new];
     for (int r = 1; r <= 3; r++) {
-        NSPopUpButton *p = _windows[r - 1]; NSDictionary *old = p.selectedItem.representedObject;
+        NSPopUpButton *p = _windows[r - 1]; NSDictionary *old = p.selectedItem.representedObject; NSInteger was = p.selectedItem.tag;
         NSArray *mine = [all filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *d, id b) { return [d[@"role"] isEqual:@(r)]; }]];
         NSCountedSet *names = [NSCountedSet setWithArray:[mine valueForKey:@"title"]];
-        [p removeAllItems]; [self add:mine.count ? @"選んでください" : @"ウィンドウがありません" to:p object:nil enabled:YES]; [p selectItemAtIndex:0];
+        [p removeAllItems]; [self add:mine.count ? @"選んでください" : @"ウィンドウがありません" to:p object:nil enabled:NO]; [p selectItemAtIndex:0];
         for (NSDictionary *d in mine) {
             BOOL plain = [d[@"title"] length] && [names countForObject:d[@"title"]] == 1; // 同名と無題は窓番号で区別する
             [self add:plain ? d[@"title"] : [NSString stringWithFormat:@"%@  #%@", [d[@"title"] length] ? d[@"title"] : @"（無題）", d[@"wid"]] to:p object:d enabled:YES];
             if (MKSame(old, d)) [p selectItem:p.lastItem];
         }
-        if (old && !p.selectedItem.representedObject) [lost addObject:kRoleName[r]];
+        [p.menu addItem:NSMenuItem.separatorItem]; [self add:@"使わない" to:p object:nil enabled:YES]; p.lastItem.tag = MKSkip;
+        BOOL gone = old && !p.selectedItem.representedObject; if (gone) [lost addObject:kRoleName[r]];
+        if (was == MKSkip) [p selectItem:p.lastItem];
+        else if (gone || was == MKLost) { NSMenuItem *i = [p itemAtIndex:0]; i.tag = MKLost; if (mine.count) i.title = @"選び直してください"; }
+        else if (!old && mine.count == 1) [p selectItemAtIndex:1];
     }
     if (lost.count) [_session note:[NSString stringWithFormat:@"%@のウィンドウが見つからなくなりました。選び直してください。", [lost componentsJoinedByString:@"、"]]];
     [self refresh];
@@ -634,11 +665,15 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
     [_sources selectItemAtIndex:MAX(0, [_sources indexOfItemWithRepresentedObject:oldSrc])];
 }
 - (CGDirectDisplayID)outputID { return [_outputs.selectedItem.representedObject unsignedIntValue]; }
-- (MKRequest *)makeRequest:(BOOL)transport {
-    MKRequest *r = [MKRequest new]; NSMutableDictionary *c = [NSMutableDictionary new];
+- (NSDictionary<NSNumber *, NSDictionary *> *)picks { // 役割 -> 今選んでいる窓
+    NSMutableDictionary *c = [NSMutableDictionary new];
     for (int i = 0; i < 3; i++) { NSDictionary *d = _windows[i].selectedItem.representedObject; if (d) c[@(i + 1)] = d; }
+    return c;
+}
+- (MKRequest *)makeRequest:(BOOL)transport {
+    MKRequest *r = [MKRequest new];
     id src = _sources.selectedItem.representedObject;
-    r.choices = c; r.role = (int)_roles.selectedSegment + 1; r.transport = transport; r.output = transport ? self.outputID : 0;
+    r.choices = self.picks; r.role = (int)_roles.selectedSegment + 1; r.transport = transport; r.output = transport ? self.outputID : 0;
     r.useVirtual = [src isEqual:kVirtualTag]; r.control = _controlBox.state == NSControlStateValueOn;
     r.source = r.useVirtual ? 0 : [src isEqual:kAutoTag] ? MKID(MKAutoSource(self.outputID)) : [src unsignedIntValue];
     return r;
@@ -661,7 +696,7 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
         _leftLabel = MKLabel(@"", 16, NSFontWeightRegular, C(0xB9C3CE)); _leftLabel.frame = NSMakeRect(24, 116, 244, 160); [c addSubview:_leftLabel];
         _statusLabel = MKLabel(@"", 16, NSFontWeightRegular, NSColor.whiteColor); _statusLabel.frame = NSMakeRect(24, 284, 244, 216); _statusLabel.cell.truncatesLastVisibleLine = YES; [c addSubview:_statusLabel];
         _output.contentView = c;
-        CGImageRef b = VPComposeImage(NULL, _output.colorSpace.CGColorSpace, 0, 0); [_surface show:b exact:YES]; CGImageRelease(b);
+        CGImageRef b = VPComposeImage(NULL, _output.colorSpace.CGColorSpace, 0, 0, 0, NO); [_surface show:b exact:YES]; CGImageRelease(b);
     } else {
         NSRect vis = (_panel.screen ?: NSScreen.mainScreen).visibleFrame, p = _panel.frame; double a = (double)VPW / VPH;
         double h = MIN(vis.size.height * 0.85, VPH / 2.), wd = MIN(h * a, vis.size.width * 0.8), x = NSMaxX(p) + 16; h = wd / a;
@@ -736,9 +771,15 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
 - (NSString *)nextStep {
     if (!gSC() || !gAX()) return @"はじめに、下の2つを許可してください。許可した後にアプリの開き直しが必要な場合があります。";
     int r = (int)_roles.selectedSegment;
-    if (!_windows[r].selectedItem.representedObject) return [NSString stringWithFormat:@"最初に表示する%@のウィンドウを選んでください。", kRoleName[r + 1]];
+    if (!_windows[r].selectedItem.representedObject) return [NSString stringWithFormat:self.picks.count ? @"%@は未登録です。ウィンドウを選ぶか、下で最初に表示する役割を変えてください。" : @"最初に表示する%@のウィンドウを選んでください。", kRoleName[r + 1]];
     if (!self.outputID) return @"「iPadへの出力」に、KVMへつないだ2560×1440の画面を選んでください。";
     return @"準備ができました。";
+}
+- (NSString *)registeredText:(NSDictionary *)c {
+    NSMutableArray *yes = [NSMutableArray new], *no = [NSMutableArray new];
+    for (int r = 1; r <= 3; r++) [(c[@(r)] ? yes : no) addObject:kRoleName[r]];
+    NSString *(^list)(NSArray *) = ^(NSArray *a) { return a.count ? [a componentsJoinedByString:@"、"] : @"なし"; };
+    return [NSString stringWithFormat:@"登録済み（iPadで切り替え可）: %@\n未登録（切り替え不可）: %@", list(yes), list(no)];
 }
 - (NSAttributedString *)statusText { // 余白用。離れても読めるよう数を大きく白く出す
     NSMutableAttributedString *t = [NSMutableAttributedString new];
@@ -763,6 +804,7 @@ static NSString *const kVirtualTag = @"virtual", *const kAutoTag = @"auto";
     if (!on && _session.residue) m = [m stringByAppendingFormat:@"\n%@", _session.residue];
     if (on && _session.scaleText) m = [m stringByAppendingFormat:@"\n仮想画面: %@", _session.scaleText];
     _msg.stringValue = m;
+    _registered.stringValue = [self registeredText:on ? _session.request.choices : self.picks];
     for (NSPopUpButton *p in _windows) p.enabled = !on && sc && ax;
     _outputs.enabled = _sources.enabled = !on; _reload.enabled = !on && sc && ax;
     NSScreen *a = MKAutoSource(self.outputID); [_sources itemAtIndex:0].title = a ? [NSString stringWithFormat:@"自動（%@）", a.localizedName] : @"自動";

@@ -8,6 +8,7 @@ static NSMutableArray<NSString *> *gLog; static NSArray *gChoices; static NSDict
 static void (^gFrame)(CGImageRef, NSString *); static void (^gHubError)(NSString *); static BOOL gInputOK = YES, gLinkOK = YES, gHubThrows;
 static void (^gKeys)(NSString *, int, int); static int gLinkRole = -1;
 static NSUInteger gDowns, gPackets; static BOOL gHasScroll; static id gScroll; // gHasScroll=NO の間は scrollStatus の無い Hub
+static BOOL gHasFlow, gFlow; // gHasFlow=NO の間は flowAvailable の無い古い Link
 static NSScreen *gVScreen; static NSError *gVErr; static BOOL gOneX, gHold; static void (^gLate)(NSScreen *, NSError *);
 @implementation MKHub
 - (NSArray *)choices { return gChoices; }
@@ -23,6 +24,8 @@ static NSScreen *gVScreen; static NSError *gVErr; static BOOL gOneX, gHold; stat
 - (void)stop { [gLog addObject:@"link-"]; }
 - (NSUInteger)downCount { return gDowns; }
 - (NSUInteger)packetCount { return gPackets; }
+- (BOOL)respondsToSelector:(SEL)s { return s == @selector(flowAvailable) ? gHasFlow : [super respondsToSelector:s]; }
+- (BOOL)flowAvailable { if (!gHasFlow) [NSException raise:@"t" format:@"確かめずに呼んだ"]; return gFlow; }
 @end
 @implementation VPDisplay { BOOL _allow; }
 - (BOOL)allowsOneXFallback { return _allow; }
@@ -79,7 +82,7 @@ static void PNG(CGImageRef i, NSString *dir, NSString *n) { OK([[[[NSBitmapImage
 static CGImageRef gGood; // 1440x1976
 static void Reset(void) {
     gLog = [NSMutableArray new]; gBegan = nil; gBeganOn = nil; gFrame = nil; gHubError = nil; gKeys = nil; gLinkRole = -1; gInputOK = gLinkOK = YES; gHubThrows = NO;
-    gDowns = gPackets = 0; gHasScroll = NO; gScroll = nil;
+    gDowns = gPackets = 0; gHasScroll = NO; gScroll = nil; gHasFlow = gFlow = NO;
     gVErr = nil; gOneX = gHold = NO; gLate = nil; gEnvMsg = nil; gLeft = nil; gHaveSC = gHaveAX = YES;
     gFakes = @[Fake(1, @"内蔵Retina", 0, 1512, 982, 2), Fake(2, @"KVM", 1512, 2560, 1440, 1)];
     gChoices = @[Ch(1, 10, 100, @"Rex"), Ch(2, 20, 200, @"資料 - Chrome"), Ch(2, 20, 201, @"資料 - Chrome"), Ch(3, 30, 300, @"Claude")];
@@ -106,27 +109,31 @@ static void geometry(NSString *dir) {
     const uint32_t L[8] = {0xFF00FFFF, 0xFFFF00FF, 0xFFFFFF00, 0xFF00FF00, 0xFF0000FF, 0xFFFF0000, 0xFFFFFFFF, 0xFF00FFFF}, R[4] = {0, 0xFFFF0000, 0xFF00FF00, 0xFF0000FF};
     size_t n = (size_t)VOW * VOH; uint32_t *d = malloc(n * 4), *z = malloc(n * 4), *s = malloc((size_t)VPW * VPH * 4);
     for (size_t i = 0; i < (size_t)VPW * VPH; i++) s[i] = (uint32_t)(i * 2654435761u);
-    VPCompose(s, z, 0, 0);
+    VPCompose(s, z, 0, 0, 7, YES); // 帯なしなら対応表示も出さない
     size_t bad = 0; for (int v = 0; v < VPH; v++) for (int u = 0; u < VPW; u++) bad += z[(size_t)u * VOW + 2267 - v] != (s[(size_t)v * VPW + u] | 0xFF000000);
     OK(bad == 0);
     bad = 0; for (int y = 0; y < VOH; y++) for (int x = 0; x < VOW; x++) { // 余白は目印以外すべて同じ暗色。帯なしの時は右に何も無い
         if (x >= 292 && x < 2268) continue;
         uint32_t e = x >= 96 && x < 160 && y >= 512 && y < 896 ? L[(y - 512) / 48] : 0xFF0B0D10; bad += z[(size_t)y * VOW + x] != e; }
     OK(bad == 0);
-    for (int role = 1; role <= 3; role++) for (int beat = 0; beat < 2; beat++) {
-        VPCompose(s, d, role, beat); const uint32_t S[5] = {0xFFFF00FF, 0xFF00FFFF, R[role], beat ? 0xFF101010 : 0xFFFFFFFF, 0xFF00FFFF};
-        bad = 0; for (int y = 0; y < VOH; y++) for (int x = 0; x < VOW; x++) { BOOL in = x >= 2352 && x < 2416 && y >= 512 && y < 752; bad += d[(size_t)y * VOW + x] != (in ? S[(y - 512) / 48] : z[(size_t)y * VOW + x]); }
+    const uint32_t M[8] = {0xFF000000, 0xFFFF0000, 0xFF00FF00, 0xFFFFFF00, 0xFF0000FF, 0xFFFF00FF, 0xFF00FFFF, 0xFFFFFFFF}; // bit0 Rex=赤, bit1 Chrome=緑, bit2 Claude=青
+    for (int k = 0; k < 3 * 2 * 8 * 2; k++) { // 役割・鼓動・登録・短いスクロールの全組み合わせ。帯は従来のまま、増えるのは 4 枚だけ
+        int role = k % 3 + 1, beat = k / 3 % 2, mask = k / 6 % 8, flow = k / 48;
+        VPCompose(s, d, role, beat, mask, flow); const uint32_t S[5] = {0xFFFF00FF, 0xFF00FFFF, R[role], beat ? 0xFF101010 : 0xFFFFFFFF, 0xFF00FFFF};
+        const uint32_t E[4] = {0xFFFFFF00, M[mask], flow ? 0xFF00FFFF : 0xFFFF00FF, 0xFFFFFF00};
+        bad = 0; for (int y = 0; y < VOH; y++) for (int x = 0; x < VOW; x++) { BOOL in = x >= 2352 && x < 2416;
+            uint32_t e = in && y >= 512 && y < 752 ? S[(y - 512) / 48] : in && y >= 800 && y < 992 ? E[(y - 800) / 48] : z[(size_t)y * VOW + x]; bad += d[(size_t)y * VOW + x] != e; }
         OK(bad == 0);
     }
-    VPCompose(s, d, 4, 0); OK(!memcmp(d, z, n * 4)); VPCompose(s, d, -1, 0); OK(!memcmp(d, z, n * 4));
+    VPCompose(s, d, 4, 0, 7, YES); OK(!memcmp(d, z, n * 4)); VPCompose(s, d, -1, 0, 7, YES); OK(!memcmp(d, z, n * 4));
     free(d); free(z); free(s);
     CGColorSpaceRef p3 = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3); double t0 = CACurrentMediaTime(); CGImageRef o = NULL;
-    for (int i = 0; i < 10; i++) { CGImageRelease(o); o = VPComposeImage(gGood, p3, 2, i); }
+    for (int i = 0; i < 10; i++) { CGImageRelease(o); o = VPComposeImage(gGood, p3, 2, i, 7, YES); }
     printf("合成 %.1f ms/枚\n", (CACurrentMediaTime() - t0) * 100); CGColorSpaceRelease(p3);
     OK(Px(o, 2267, 0) == 0xFFFF0000 && Px(o, 2267, 1439) == 0xFF00FF00 && Px(o, 292, 0) == 0xFF0000FF && Px(o, 292, 1439) == 0xFFFFFF00);
     OK(Px(o, 2360, 640) == 0xFF00FF00); CGImageRelease(o);
     const char *names[4] = {"none", "rex", "web", "claude"};
-    for (int r = 0; r <= 3; r++) { CGImageRef i = VPComposeImage(gGood, NULL, r, 0); PNG(i, dir, [NSString stringWithFormat:@"transport-%s.png", names[r]]); CGImageRelease(i); }
+    for (int r = 0; r <= 3; r++) { CGImageRef i = VPComposeImage(gGood, NULL, r, 0, 5, YES); PNG(i, dir, [NSString stringWithFormat:@"transport-%s.png", names[r]]); CGImageRelease(i); }
 }
 static void screens(void) {
     Reset(); OK(MKID(MKSoleOutput()) == 2); OK(MKID(MKAutoSource(2)) == 1);
@@ -145,7 +152,9 @@ static void screens(void) {
 }
 static void choices(void) {
     Reset(); MKController *c = [MKController new];
-    OK(!c.windows[0].selectedItem.representedObject && !c.goButton.enabled && !c.previewButton.enabled); // 自動では選ばない
+    OK([c.windows[0].selectedItem.representedObject[@"wid"] isEqual:@100] && [c.windows[2].selectedItem.representedObject[@"wid"] isEqual:@300]); // 候補が1つだけなら選んでおく
+    OK(!c.windows[1].selectedItem.representedObject && [c.windows[1].titleOfSelectedItem isEqual:@"選んでください"]); OK(c.goButton.enabled && c.session.state == MKIdle && !gLog.count); // 2つあれば選ばせる。勝手に始めない
+    OK([c.registered.stringValue containsString:@"切り替え可）: Rex、Claude\n"] && [c.registered.stringValue hasSuffix:@"切り替え不可）: Chrome"]);
     OK(![[c.windows[1] itemTitleAtIndex:1] isEqual:[c.windows[1] itemTitleAtIndex:2]]); // 同名の窓も区別できる
     c = Ready(); OK(c.goButton.enabled && c.previewButton.enabled); OK([c.windows[1].selectedItem.representedObject[@"wid"] isEqual:@201]);
     gChoices = @[Ch(3, 30, 300, @"改題"), Ch(2, 20, 201, @"別題"), Ch(2, 20, 200, @"資料 - Chrome"), Ch(1, 10, 101, @"Rex")]; [c reloadChoices:nil];
@@ -153,6 +162,47 @@ static void choices(void) {
     c = Ready(); gChoices = @[Ch(1, 11, 100, @"Rex")]; [c go:nil]; OK(c.session.state == MKIdle && !gLog.count && [c.session.message containsString:@"見つかりません"]); // 開始直前に消えた
     c = Ready(); gHaveAX = NO; [c refresh]; OK(!c.goButton.enabled && !c.askAX.hidden && c.askSC.hidden); [c go:nil]; OK(c.session.state == MKIdle && !gLog.count);
     OK(gAskedSC == 0 && gAskedAX == 0); [c askAX:nil]; OK(gAskedAX == 1 && gAskedSC == 0); [c askSC:nil]; OK(gAskedSC == 1);
+}
+static void defaults(void) { // 自動の選択、明示した「使わない」、消えた窓
+    NSString *(^W)(MKController *, int) = ^(MKController *x, int r) { return [[x.windows[r - 1].selectedItem.representedObject valueForKey:@"wid"] description] ?: @"-"; };
+    void (^skip)(MKController *, int) = ^(MKController *x, int r) { NSPopUpButton *p = x.windows[r - 1]; OK([p.lastItem.title isEqual:@"使わない"] && p.lastItem.enabled); [p selectItem:p.lastItem]; [x picked:p]; };
+    NSArray *all; Reset(); all = gChoices; gChoices = @[]; MKController *c = [MKController new];
+    for (int r = 1; r <= 3; r++) OK([W(c, r) isEqual:@"-"] && [c.windows[r - 1].titleOfSelectedItem isEqual:@"ウィンドウがありません"]);
+    OK([c.registered.stringValue containsString:@"可）: なし\n"] && [c.registered.stringValue hasSuffix:@"不可）: Rex、Chrome、Claude"] && !c.goButton.enabled && [c.session.message length] == 0);
+    gChoices = all; [c applicationDidBecomeActive:[NSNotification notificationWithName:@"x" object:nil]]; OK([W(c, 1) isEqual:@"100"] && [W(c, 2) isEqual:@"-"] && [W(c, 3) isEqual:@"300"]); // 後から現れた1つも選ぶ
+    gChoices = @[all[0], all[1], all[3]]; [c reloadChoices:nil]; OK([W(c, 2) isEqual:@"200"]); // あいまいさが消えて1つになった
+    gChoices = all; [c reloadChoices:nil]; OK([W(c, 2) isEqual:@"200"]); // 増えても選択は変わらない
+    // 消えた窓の代わりは、何度更新しても、候補が1つでも選ばない
+    gChoices = @[Ch(1, 10, 101, @"Rex"), all[2], all[3]];
+    for (int i = 0; i < 3; i++) { [c reloadChoices:nil]; OK([W(c, 1) isEqual:@"-"] && [W(c, 2) isEqual:@"-"] && [W(c, 3) isEqual:@"300"]); OK([c.windows[0].titleOfSelectedItem isEqual:@"選び直してください"]); }
+    OK([c.session.message containsString:@"Rex、Chrome"] && !c.goButton.enabled && [c.registered.stringValue hasSuffix:@"不可）: Rex、Chrome"]);
+    gChoices = @[]; [c reloadChoices:nil]; gChoices = @[Ch(1, 10, 102, @"Rex")]; [c reloadChoices:nil]; OK([W(c, 1) isEqual:@"-"] && [W(c, 3) isEqual:@"-"]); // いったん空になっても忘れない
+    [c.windows[0] selectItemAtIndex:1]; [c picked:nil]; [c reloadChoices:nil]; OK([W(c, 1) isEqual:@"102"] && c.goButton.enabled); // 選び直せば元どおり
+    // 使わない: 更新しても、候補が無くなって戻っても保つ。選び直せば使える
+    c = Ready(); skip(c, 3); OK([W(c, 3) isEqual:@"-"] && [c.registered.stringValue hasSuffix:@"不可）: Claude"]);
+    for (NSArray *a in @[gChoices, @[], gChoices]) { gChoices = a; [c reloadChoices:nil]; OK([W(c, 3) isEqual:@"-"] && [c.windows[2].titleOfSelectedItem isEqual:@"使わない"]); }
+    OK(![c.session.message containsString:@"Claude"]); // 外した役割を「見つからない」とは言わない
+    [c.windows[2] selectItemAtIndex:1]; [c picked:nil]; [c reloadChoices:nil]; OK([W(c, 3) isEqual:@"300"]);
+    c = Ready(); skip(c, 1); OK(!c.goButton.enabled); [c go:nil]; OK(c.session.state == MKIdle && !gLog.count);
+    c = Ready(); skip(c, 2); [c go:nil]; Arm(c); OK(!c.session.request.choices[@2] && Px(Shown(c), 2360, 860) == 0xFFFF00FF && ![c.roles isEnabledForSegment:1]); OK([c.registered.stringValue hasSuffix:@"不可）: Chrome"]);
+    [gLog removeAllObjects]; gKeys(@"web", 0, 0); Spin(0.03); OK(!gLog.count && c.session.role == 1 && c.session.state == MKLive); [c stop:nil]; // 未登録へは切り替わらない
+    c = Ready(); [c go:nil]; gChoices = @[]; [c reloadChoices:nil]; OK([W(c, 1) isEqual:@"100"]); [c stop:nil]; // 動作中は選択を変えない
+}
+static void flow(void) {
+    MKController *c = Ready(); [c go:nil]; OK(Px(Shown(c), 2360, 810) == 0xFF0B0D10);
+    gKeys(@"flow0", 45, 61); OK([Log() isEqual:@"link+ hub+"]); Arm(c); // 受け付ける前は渡さない
+    uint32_t (^E)(int) = ^(int i) { return Px(Shown(c), 2415, 800 + i * 48 + 47); };
+    OK(E(0) == 0xFFFFFF00 && E(1) == 0xFFFFFFFF && E(2) == 0xFFFF00FF && E(3) == 0xFFFFFF00); // 古い Link は赤紫
+    gHasFlow = YES; [c.session heartbeat]; Spin(0.1); OK(E(2) == 0xFFFF00FF); gFlow = YES; [c.session heartbeat]; Wait(2, ^BOOL { return E(2) == 0xFF00FFFF; }); OK(E(2) == 0xFF00FFFF && E(1) == 0xFFFFFFFF);
+    [gLog removeAllObjects]; NSMutableArray *want = [NSMutableArray new];
+    for (int i = 0; i < 16; i++) { NSString *a = [NSString stringWithFormat:@"flow%d", i]; int x = i * 90 + 45, y = (int)((i + 0.5) * 123.5); gKeys(a, x, y); [want addObject:[NSString stringWithFormat:@"%@ %d,%d", a, x, y]]; }
+    OK([gLog isEqual:want]); [gLog removeAllObjects];
+    for (NSString *a in @[@"flow", @"flow16", @"flow-1", @"flow00", @"flow01", @"flow015", @"flow1 ", @" flow1", @"flow1\n", @"flow1.0", @"flow+1", @"Flow1", @"FLOW1", @"flowA", @"flow１", @"flow1flow1", @"up0", @"tap1", @""]) gKeys(a, 45, 61);
+    gKeys(@"flow3", 1440, 0); gKeys(@"flow3", 0, 1976); gKeys(@"flow3", -1, 0); gKeys(@"flow3", 0, -1); OK(!gLog.count);
+    for (NSString *a in @[@"tap", @"right", @"up", @"down", @"fastUp", @"fastDown"]) { gKeys(a, 1, 2); OK([gLog.lastObject isEqual:[a stringByAppendingString:@" 1,2"]]); } // 従来の操作も残る
+    gInputOK = NO; gKeys(@"flow3", 45, 61); OK([c.session.message containsString:@"操作できない"]); gInputOK = YES;
+    c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; Wait(2, ^BOOL { return E(0) == 0xFF0B0D10; }); for (int i = 0; i < 4; i++) OK(E(i) == 0xFF0B0D10); // 操作を止めれば対応表示も消える
+    [c stop:nil];
 }
 static void live(NSString *dir) {
     MKController *c = Ready(); [c go:nil];
@@ -257,6 +307,7 @@ static void status(NSString *dir) { // 左余白と操作パネルの受信状�
 }
 static void panel(NSString *dir) {
     Reset(); gHaveSC = gHaveAX = NO; MKController *c = [MKController new]; PanelPNG(c, dir, @"panel-permission.png", NSAppearanceNameAqua);
+    Reset(); c = [MKController new]; PanelPNG(c, dir, @"panel-default.png", NSAppearanceNameAqua);
     c = Ready(); PanelPNG(c, dir, @"panel-ready.png", NSAppearanceNameAqua);
     [c go:nil]; Arm(c); PanelPNG(c, dir, @"panel-live-dark.png", NSAppearanceNameDarkAqua); [c stop:nil];
 }
@@ -265,7 +316,7 @@ int main(int n, char **v) {
         gHeadless = YES; [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         gScreens = TScreens; gFacts = TFacts; gEnv = TEnv; gSupport = TSupport; gLab = TLab; gSC = TSC; gAX = TAX; gAskSC = TAskSC; gAskAX = TAskAX;
         NSString *dir = n > 1 ? @(v[1]) : @"."; gGood = Img(VPW, VPH);
-        geometry(dir); screens(); choices(); live(dir); failures(); virtualDisplay(); status(dir); panel(dir);
+        geometry(dir); screens(); choices(); defaults(); flow(); live(dir); failures(); virtualDisplay(); status(dir); panel(dir);
         for (NSWindow *w in NSApp.windows) OK(!w.visible);
         printf("%s 成功 %d 失敗 %d\n", gFail ? "NG" : "OK", gPass, gFail);
     }

@@ -1,10 +1,10 @@
 ﻿# mini-anything
 
-## [MiniKVM Portrait 0.2.1（Mac版）](MiniKVM-Portrait-Mac/はじめに.md)
+## [MiniKVM Portrait 0.3.0（Mac版）](MiniKVM-Portrait-Mac/はじめに.md)
 
-iPad miniの縦画面でRex、Chrome、Claude Desktopのウィンドウを切り替える試用版です。0.2.1はスクロール検証用のMac版です。
+iPad miniの縦画面でRex、Chrome、Claude Desktopのウィンドウを切り替える試用版です。0.3.0では小さなスクロール量を送る方式を試せます。
 
-iPadからの操作には別配布の0.2.0用ブックマークが必要です。このリポジトリの旧版（0.1.0）用ブックマークは閲覧専用です。
+iPadからの操作には別配布の0.3.0用ブックマークが必要です。このリポジトリの旧版（0.1.0）用ブックマークは閲覧専用です。
 
 ## [MiniKVM Portrait Lab 0.1.0](MiniKVM-Portrait-Lab/はじめに.md)
 

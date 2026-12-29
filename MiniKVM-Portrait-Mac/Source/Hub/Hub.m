@@ -94,6 +94,28 @@ static double MKEase(double t) {
     return 1 - r * r * r;
 }
 
+// Flow packets come every 112 to 128 ms while a finger moves, at times up to 145. Each plays at an even speed for
+// 147 ms, then slows to a stop within 18 ms. In a train the next packet comes before that slowdown shows. Its motion
+// starts at the last tick, up to a frame before the packet, so the 147 ms have to cover that frame as well.
+static const double kMKFlowTime = 0.165;
+static const double kMKFlowEven = 0.147;
+static const double kMKFlowWait = 0.1; // the gesture then stays open this long, so a packet up to 250 ms after the last does not split it
+static const double kMKFrame = 1.0 / 60;
+
+static double MKGlide(double t) {
+    const double even = kMKFlowEven / kMKFlowTime, speed = 2 / (1 + even);
+    t = fmin(1, fmax(0, t));
+    return t < even ? speed * t : 1 - speed * (1 - t) * (1 - t) / (2 * (1 - even));
+}
+
+// Portrait pixels for exactly "flow0"..."flow15", 0 for anything else. Negative shows later text, as "down" does.
+static int MKFlow(NSString *action) {
+    static const int size[8] = { 12, 24, 48, 80, 128, 192, 288, 432 };
+    for (int i = 0; i < 16; i++)
+        if ([action isEqualToString:[NSString stringWithFormat:@"flow%d", i]]) return i < 8 ? -size[i] : size[i & 7];
+    return 0;
+}
+
 static CGImageRef MKCompose(CGImageRef image, CGSize win) CF_RETURNS_RETAINED;
 static CGImageRef MKCompose(CGImageRef image, CGSize win) {
     if (!image || !(win.width > 0) || !(win.height > 0)) return NULL;
@@ -622,8 +644,10 @@ typedef NS_ENUM(int, MKState) { MKIdle, MKPlacing, MKOpening, MKLive, MKDone };
     NSTimer *_settle, *_health, *_scroll, *_release;
     // scroll animation
     double _total, _began, _duration;
+    double _ticked; // the last tick, or where the motion started if that is later
     int _sent;
     BOOL _open; // "began" was posted and "ended" was not
+    BOOL _flow; // the motion comes from flow packets
     CGPoint _scrollPoint;
     // held button
     BOOL _held, _right;
@@ -889,7 +913,9 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 - (BOOL)input:(NSString *)action x:(int)x y:(int)y {
     if (!NSThread.isMainThread || ![action isKindOfClass:NSString.class]) return NO;
     NSNumber *step = @{@"up": @160, @"down": @-160, @"fastUp": @590, @"fastDown": @-590}[action];
-    if (_state != MKLive) { if (step) self.scrollStatus = @"拒否：接続中ではありません"; return NO; }
+    int flow = MKFlow(action);
+    BOOL scrolls = step || flow;
+    if (_state != MKLive) { if (scrolls) self.scrollStatus = @"拒否：接続中ではありません"; return NO; }
     BOOL typing = _typing != nil;
     [self cancelText]; // any new action drops the waiting text
     NSString *other = @"別の操作がありました";
@@ -897,17 +923,18 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     BOOL right = [action isEqualToString:@"right"], click = right || [action isEqualToString:@"tap"];
     CGPoint p = CGPointZero;
     int focus = 1;
-    NSString *problem = (!click && !step) || !MKMap(x, y, _placed, &p) ? @"操作できない位置です" : [self problemAt:p focus:&focus];
+    NSString *problem = (!click && !scrolls) || !MKMap(x, y, _placed, &p) ? @"操作できない位置です" : [self problemAt:p focus:&focus];
     if (!problem && _held) problem = @"ボタンを操作中です";
     if (problem) {
         [self stopScroll:other];
-        if (step) self.scrollStatus = [@"拒否：" stringByAppendingString:problem];
+        if (scrolls) self.scrollStatus = [@"拒否："stringByAppendingString:problem];
         // Ask for focus again, but drop this action: the user must look and repeat it.
         if (focus == 0 && MKNow() - _refocused > 1) { _refocused = MKNow(); [_world raise]; }
         return NO;
     }
     if (click) { [self stopScroll:other]; return [self press:p right:right]; }
-    return [self scroll:step.doubleValue at:p];
+    if (!flow) return [self scroll:step.doubleValue at:p flow:NO];
+    return [self scroll:flow * _placed.size.height / MKPlace(_placed.size).size.height at:p flow:YES]; // window points
 }
 
 // YES means accepted: sent once when the modifiers are up, or dropped. Never raises the target.
@@ -993,17 +1020,25 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     [self button:NO];
 }
 
-- (BOOL)scroll:(double)delta at:(CGPoint)p {
-    double rest = _scroll ? _total - _sent : 0;
-    if (rest * delta < 0) rest = 0; // reversing drops the old motion
-    if (!CGPointEqualToPoint(p, _scrollPoint)) [self stopScroll:@"別の位置に移りました"]; // a gesture stays where it began
+- (BOOL)scroll:(double)delta at:(CGPoint)p flow:(BOOL)flow {
+    // The rest includes the part of a point that rounding left over, so a long train adds up.
+    // Fingers stay pinned to where they began, so another point is a new gesture and takes nothing over.
+    BOOL same = flow == _flow && CGPointEqualToPoint(p, _scrollPoint);
+    double rest = _scroll && same ? _total - _sent : 0, now = MKNow();
+    if (_total * delta < 0) rest = 0; // reversing drops the old motion
+    // A flow still moving the same way goes on from its last tick, or the next tick would only move for the time since this
+    // packet and the scroll would stutter. Never from more than a frame ago, so a late tick is no jump. All else starts now.
+    BOOL on = flow && same && _scroll && _open && _total * delta > 0 && now - _began < _duration;
+    if (!same) [self stopScroll:@"別の位置に移りました"]; // a gesture stays where it began
     _total = fmax(-1200, fmin(1200, rest + delta));
     _sent = 0;
-    _began = MKNow();
-    _duration = fabs(delta) > 200 ? 0.30 : 0.18;
+    if (!on) _ticked = now;
+    _began = fmax(_ticked, now - kMKFrame);
+    _duration = flow ? kMKFlowTime : fabs(delta) > 200 ? 0.30 : 0.18;
+    _flow = flow;
     _scrollPoint = p;
-    if (!_scroll) _scroll = [self every:1.0 / 60 run:^(MKHub *me) { [me scrollTick]; }];
-    self.scrollStatus = @"送信待ち";
+    if (!_scroll) _scroll = [self every:kMKFrame run:^(MKHub *me) { [me scrollTick]; }];
+    self.scrollStatus = flow && _open ? @"送信中" : @"送信待ち"; // no flicker within a train
     return YES;
 }
 
@@ -1012,9 +1047,10 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     int focus = 0;
     NSString *problem = [self problemAt:_scrollPoint focus:&focus];
     if (problem) { [self cancelScroll:problem]; return; }
-    double t = (MKNow() - _began) / _duration;
-    int want = (int)lround(_total * MKEase(t)), d = want - _sent;
-    if (!d && t < 1) return;
+    _ticked = MKNow();
+    double age = _ticked - _began, t = age / _duration;
+    int want = (int)lround(_total * (_flow ? MKGlide(t) : MKEase(t))), d = want - _sent;
+    if (!d && age < _duration + (_flow ? kMKFlowWait : 0)) return;
     if (![self postScroll:d phase:!d ? kCGScrollPhaseEnded : _open ? kCGScrollPhaseChanged : kCGScrollPhaseBegan]) {
         [self cancelScroll:@"イベントを作れません"];
         return;

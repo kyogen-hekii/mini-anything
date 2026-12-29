@@ -319,7 +319,7 @@ static void TestText(void) {
     printf("Text: %ld damaged transfers\n", damaged);
 
     // Anything else in the middle ends the transfer, even when it is itself refused.
-    for (NSUInteger at = 1; at < f.count; at++) for (int what = 0; what < 16; what++) {
+    for (NSUInteger at = 1; at < f.count; at++) for (int what = 0; what < 19; what++) {
         [link setRole:1];
         CHECK(Deliver([f subarrayWithRange:NSMakeRange(0, at)], 0.02).length == 0);
         NSString *want = @"";
@@ -332,7 +332,10 @@ static void TestText(void) {
         else if (what == 12) Type(TextPacket(11, 2, 'A'));
         else if (what == 13) [link setRole:1];
         else if (what == 14) { [link setRole:0]; [link setRole:1]; }
-        else { [link stop]; CHECK([link start:Record]); [link setRole:1]; }
+        else if (what == 15) { [link stop]; CHECK([link start:Record]); [link setRole:1]; }
+        else if (what == 16) Type(@"C"); // a scroll that never completes
+        else if (what == 17) { Type(MKLinkEncodeFlow(1, 0, 0, 0)); want = @"flow0 45 61"; }
+        else Type(MKLinkEncodeFlow(2, 0, 0, 0));
         got = Deliver([f subarrayWithRange:NSMakeRange(at, f.count - at)], 0.02);
         CHECK([got isEqual:want], @"interruption %d at %lu gave %@", what, at, got);
     }
@@ -433,17 +436,17 @@ static void TestRegistration(void) {
     MKLink *link = NewLink();
     CHECK(sAdds == 0, @"nothing registered before start");
     CHECK(![link start:(id)nil] && sAdds == 0);
-    CHECK([link start:Record] && sLive == 17 && sHandlers == 1);
+    CHECK([link start:Record] && sLive == 18 && sHandlers == 1);
     NSMutableSet *codes = [NSMutableSet set];
     for (int i = 0; i < sAdds; i++) {
         [codes addObject:@(sCodes[i])];
         CHECK(sMods[i] == (controlKey | optionKey | shiftKey) && sOptions[i] == kEventHotKeyExclusive);
     }
-    NSSet *want = [NSSet setWithArray:@[ @0, @11, @2, @14, @3, @5, @34, @37, @46, @45, @31, @35, @1, @9, @7, @6, @12 ]];
+    NSSet *want = [NSSet setWithArray:@[ @0, @11, @2, @14, @3, @5, @34, @37, @46, @45, @31, @35, @1, @9, @7, @6, @12, @8 ]];
     CHECK([codes isEqual:want]);
-    CHECK(![link start:Record] && sLive == 17, @"second start changes nothing");
+    CHECK(![link start:Record] && sLive == 18, @"second start changes nothing");
     MKLink *other = [[MKLink alloc] initWithOps:(MKLinkOps){ StubInstall, StubRemove, StubAdd, StubDrop, StubSymbolic, StubNow }];
-    CHECK(![other start:Record] && sLive == 17, @"one link at a time");
+    CHECK(![other start:Record] && sLive == 18, @"one link at a time");
     [other stop];
     [link setRole:1]; Type(kTap); CHECK([Take() isEqual:@"tap 0 0"], @"unaffected by the other link");
     [link stop]; [link stop];
@@ -453,7 +456,7 @@ static void TestRegistration(void) {
         link = NewLink(); sFailAt = i;
         CHECK(![link start:Record] && sAdds == i && sLive == 0 && sHandlers == 0, @"conflict at %d", i);
         sFailAt = -1;
-        CHECK([link start:Record] && sLive == 17);
+        CHECK([link start:Record] && sLive == 18);
         [link stop];
     }
     link = NewLink(); sInstallFails = YES;
@@ -533,7 +536,7 @@ static void TestTeardown(void) {
     CHECK([Take() isEqual:@"web 0 0|tap 720 988"]);
     [link stop];
 
-    @autoreleasepool { MKLink *forgotten = NewLink(); CHECK([forgotten start:Record] && sLive == 17); forgotten = nil; }
+    @autoreleasepool { MKLink *forgotten = NewLink(); CHECK([forgotten start:Record] && sLive == 18); forgotten = nil; }
     CHECK(sLive == 0 && sHandlers == 0 && sBadDrop == 0, @"dealloc unregisters");
 }
 
@@ -568,6 +571,145 @@ static void TestCounters(void) {
     [link setRole:1]; Type(kTap); CHECK([Take() isEqual:@"tap 0 0"]); COUNTS(link, 0, 0); // stopped by its own handler
 }
 
+// Flow packets: C, role, gx, gy, step, check.
+// Gives six keys to both parsers, as Link does. The legacy one must never fire on them.
+static int FeedFlow(MKLinkParser *legacy, MKLinkParser *flow, const int *keys, MKLinkPacket *packet) {
+    static double t = 0;
+    int hits = 0;
+    for (int i = 0; i < 6; i++) {
+        t += 0.01;
+        if ([legacy press:keys[i] time:t now:t packet:NULL]) hits += 100;
+        hits += [flow press:keys[i] time:t now:t packet:packet];
+        [legacy release:keys[i]]; [flow release:keys[i]];
+    }
+    return hits;
+}
+static void TestFlowPackets(void) {
+    MKLinkParser *legacy = [MKLinkParser new], *flow = [[MKLinkParser alloc] initWithPrefix:MKLinkFlowPrefix];
+    long packets = 0, changes = 0, swaps = 0;
+    for (int role = 0; role <= 15; role++) for (int gx = 0; gx < 16; gx++) for (int gy = 0; gy < 16; gy++) for (int step = 0; step < 16; step++) {
+        int longer[8] = { 0, 0, 0, 0, role, gx, gy, step }; // leading zeros add nothing to the check
+        int keys[6] = { MKLinkFlowPrefix, role, gx, gy, step, ReferenceCheck(longer) };
+        MKLinkPacket p = { -1, -1, -1, -1, 0 };
+        if (role < 1 || role > 3) { CHECK(FeedFlow(legacy, flow, keys, &p) == 0, @"role %d", role); continue; }
+        int x = (int)floor((gx + 0.5) * 1440 / 16), y = (int)floor((gy + 0.5) * 1976 / 16);
+        CHECK(FeedFlow(legacy, flow, keys, &p) == 1 && p.op == 16 + step && p.role == role && p.x == x && p.y == y, @"%d %d %d %d", role, gx, gy, step);
+        NSString *sent = MKLinkEncodeFlow(role, x, y, step); // the center of a cell is in that cell
+        for (int i = 0; i < 6; i++) CHECK(MKLinkKeyForLetter([sent characterAtIndex:(NSUInteger)i]) == keys[i]);
+        packets++;
+        if (gx % 3 || gy % 3) continue;
+        for (int i = 0; i < 6; i++) for (int k = 0; k < MKLinkKeyCount; k++) {
+            int old = keys[i];
+            if (k == old) continue;
+            keys[i] = k;
+            CHECK(FeedFlow(legacy, flow, keys, NULL) == 0, @"%d %d %d %d key %d changed to %d", role, gx, gy, step, i, k);
+            keys[i] = old;
+            changes++;
+        }
+        // Known limit of the specified check, as for Q packets: step and check swapped always passes, with the other step.
+        int swapped[6] = { keys[0], keys[1], keys[2], keys[3], keys[5], keys[4] };
+        CHECK(FeedFlow(legacy, flow, swapped, &p) == 1 && p.op == 16 + keys[5] && p.role == role && p.x == x && p.y == y);
+        swaps += keys[4] != keys[5];
+    }
+    printf("Flow: %ld packets, %ld changed copies, known limit: %ld swaps of step and check accepted\n", packets, changes, swaps);
+    CHECK([MKLinkEncodeFlow(1, -5, 1e9, 0) isEqual:MKLinkEncodeFlow(1, 0, 1975, 0)], @"clamped");
+    CHECK(!MKLinkEncodeFlow(0, 0, 0, 0) && !MKLinkEncodeFlow(4, 0, 0, 0) && !MKLinkEncodeFlow(1, 0, 0, -1) && !MKLinkEncodeFlow(1, 0, 0, 16));
+}
+
+static void TestFlow(NSString *path) {
+    NSDictionary *v = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] options:0 error:nil];
+    NSString *const flow0 = @"CBAAAM", *const got0 = @"flow0 45 61";
+    NSString *got;
+    MKLink *link = NewLink();
+    CHECK(!link.flowAvailable);
+    CHECK([link start:Record] && link.flowAvailable);
+    CHECK([v[@"flow"] count] == 5);
+    for (NSDictionary *d in v[@"flow"]) {
+        int role = [d[@"role"] intValue], step = [[d[@"action"] substringFromIndex:4] intValue];
+        NSString *keys = d[@"keys"];
+        CHECK([MKLinkEncodeFlow(role, [d[@"u"] doubleValue], [d[@"v"] doubleValue], step) isEqual:keys], @"%@", keys);
+        for (int shown = 0; shown <= 3; shown++) {
+            [link setRole:shown];
+            Type(keys);
+            got = Take();
+            NSString *want = shown == role ? [NSString stringWithFormat:@"%@ %@ %@", d[@"action"], d[@"x"], d[@"y"]] : @"";
+            CHECK([got isEqual:want], @"%@ on %d gave %@", keys, shown, got);
+        }
+        [link setRole:role];
+        for (NSUInteger i = 0; i < keys.length; i++) { // any one key lost
+            Type([keys stringByReplacingCharactersInRange:NSMakeRange(i, 1) withString:@""]);
+            got = Take(); CHECK(got.length == 0, @"%@ drop %lu gave %@", keys, i, got);
+            [link setRole:role];
+        }
+    }
+
+    // Short, joined and mixed packets.
+    [link setRole:1];
+    Type([@"CBAAA" stringByAppendingString:kTap]); CHECK([Take() isEqual:@"tap 0 0"], @"Q ends a short flow");
+    Type(@"CQBAAAM"); CHECK(Take().length == 0, @"Q in place");
+    Type([@"QABAAAAA" stringByAppendingString:flow0]); CHECK([Take() isEqual:got0], @"C ends a short packet");
+    Type(@"AS"); CHECK(Take().length == 0, @"the rest of the short packet is gone");
+    Type(@"QABACAAAAS"); CHECK(Take().length == 0, @"C inside a tap");
+    Type(@"CBACBAAAM"); CHECK([Take() isEqual:got0], @"C restarts");
+    Type(@"CBAAAMAAAMBAAAM"); CHECK([Take() isEqual:got0], @"letters after a packet are ignored");
+    Type(@"CBAAAA"); Type(@"M"); CHECK(Take().length == 0, @"no retry after a bad checksum");
+    for (NSUInteger i = 0; i < 4 * flow0.length; i++) Type([flow0 substringWithRange:NSMakeRange(i % flow0.length, 1)]);
+    CHECK([Take() isEqual:@"flow0 45 61|flow0 45 61|flow0 45 61|flow0 45 61"], @"a train: one action each");
+    [link setRole:1]; Type(@"CBAA"); [link setRole:1]; Type(@"AM"); CHECK(Take().length == 0, @"role change resets the flow");
+
+    // Auto repeat adds nothing. A lost key up spoils one packet only.
+    UInt32 base = Base();
+    for (NSUInteger i = 0; i < flow0.length; i++) {
+        int key = MKLinkKeyForLetter([flow0 characterAtIndex:i]);
+        for (int n = 0; n < 3; n++) { sNow += 0.01; Send(kEventHotKeyPressed, key, base, sNow); }
+        Send(kEventHotKeyReleased, key, base, sNow);
+    }
+    CHECK([Take() isEqual:got0], @"auto repeat");
+    for (NSUInteger i = 0; i < flow0.length; i++) Send(kEventHotKeyPressed, MKLinkKeyForLetter([flow0 characterAtIndex:i]), base, sNow);
+    CHECK(Take().length == 0, @"no key ups"); Type(flow0); CHECK([Take() isEqual:got0]);
+
+    // 350 ms from C to the moment the last key is handled.
+    TypeWithStep(flow0, 0.35 / 5); CHECK([Take() isEqual:got0], @"350 ms");
+    TypeWithStep(flow0, 0.351 / 5); CHECK(Take().length == 0, @"351 ms");
+    for (int late = 0; late < 2; late++) { // typed in 50 ms, handled 340 or 360 ms after C
+        double typed = sNow + 0.1; sNow = typed + (late ? 0.36 : 0.34);
+        for (NSUInteger i = 0; i < flow0.length; i++) {
+            int key = MKLinkKeyForLetter([flow0 characterAtIndex:i]);
+            Send(kEventHotKeyPressed, key, base, typed + 0.01 * i); Send(kEventHotKeyReleased, key, base, typed + 0.01 * i);
+        }
+        CHECK([Take() isEqual:late ? @"" : got0], @"late %d", late);
+    }
+    double typed = sNow; sNow += 0.2; [link setRole:1]; // typed before the role was ready, but still fresh
+    for (NSUInteger i = 0; i < flow0.length; i++) {
+        int key = MKLinkKeyForLetter([flow0 characterAtIndex:i]);
+        Send(kEventHotKeyPressed, key, base, typed + 0.01 * i); Send(kEventHotKeyReleased, key, base, typed + 0.01 * i);
+    }
+    CHECK(Take().length == 0, @"aimed at the previous screen");
+    [link stop]; CHECK(!link.flowAvailable && sLive == 0);
+    CHECK([link start:Record]); COUNTS(link, 0, 0);
+    Type(flow0); COUNTS(link, 6, 1); Type(@"CBAAAA"); COUNTS(link, 12, 1); CHECK(Take().length == 0);
+    [link stop];
+
+    // C is optional: taken by another app, or by a system shortcut. Everything else works as before.
+    for (int how = 0; how < 3; how++) {
+        link = NewLink();
+        if (how == 0) sFailAt = 17;
+        else sSymbolic = @[ @{ (__bridge id)kHISymbolicHotKeyCode: @(kVK_ANSI_C), (__bridge id)kHISymbolicHotKeyEnabled: @(how == 1),
+                               (__bridge id)kHISymbolicHotKeyModifiers: @(controlKey | optionKey | shiftKey) } ];
+        CHECK([link start:Record] && link.flowAvailable == (how == 2) && sLive == (how == 2 ? 18 : 17) && sHandlers == 1, @"case %d", how);
+        [link setRole:1];
+        Type(kTap); Type(@"QDBDVAEVSM");
+        CHECK([Take() isEqual:@"tap 0 0|up 720 988"], @"case %d", how);
+        if (how < 2) { Type([flow0 substringFromIndex:1]); CHECK(Take().length == 0, @"letters without C"); }
+        [link stop];
+        CHECK(!link.flowAvailable && sLive == 0 && sHandlers == 0 && sBadDrop == 0);
+        sFailAt = -1; sSymbolic = @[];
+        CHECK([link start:Record] && link.flowAvailable, @"C is tried again");
+        [link stop];
+    }
+    link = NewLink(); sFailAt = 3; CHECK(![link start:Record] && !link.flowAvailable);
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc < 2) return 2;
@@ -583,6 +725,8 @@ int main(int argc, const char **argv) {
         TestRegistration();
         TestTeardown();
         TestCounters();
+        TestFlowPackets();
+        TestFlow(@(argv[1]));
         printf("Link: %d checks, %d failures\n", gChecks, gFailures);
     }
     return gFailures ? 1 : 0;

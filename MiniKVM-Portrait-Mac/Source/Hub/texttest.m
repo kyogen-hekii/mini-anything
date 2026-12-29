@@ -240,6 +240,11 @@ int main(void) {
         [w.events removeAllObjects];
         w.held = YES; Text(h, @"前"); [h input:@"unknown" x:0 y:0]; w.held = NO; Spin(0.1);
         CHECK(w.events.count == 0, "unknown action drops text");
+        w.held = YES; Text(h, @"前"); [h input:@"flow0" x:720 y:988]; w.held = NO; Spin(0.35);
+        BOOL scrolled = w.events.count > 1;
+        for (id e in w.events) scrolled = scrolled && CGEventGetType((__bridge CGEventRef)e) == kCGEventScrollWheel;
+        CHECK(scrolled, "flow drops text");
+        [w.events removeAllObjects];
         w.held = YES; Text(h, @"一");
         CHECK(!Text(h, @"二"), "second text refused while one waits");
         w.held = NO; Spin(0.1);
