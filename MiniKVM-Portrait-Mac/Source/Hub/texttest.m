@@ -30,7 +30,13 @@ static AXError StubWindow(AXUIElementRef e, CGWindowID *out) {
     *out = [Node(e)[@"wid"] unsignedIntValue];
     return *out ? kAXErrorSuccess : kAXErrorFailure;
 }
-static void *StubSym(void *handle, const char *name) { return strcmp(name, "_AXUIElementGetWindow") ? NULL : (void *)StubWindow; } // others missing
+static BOOL gHasPoint; // the window-point symbol exists. Hub.m keeps it once found, so this only ever goes from NO to YES
+static void StubSetPoint(CGEventRef e, CGPoint p) {}
+static void *StubSym(void *handle, const char *name) {
+    if (!strcmp(name, "_AXUIElementGetWindow")) return (void *)StubWindow;
+    if (!strcmp(name, "CGEventSetWindowLocation") && gHasPoint) return (void *)StubSetPoint;
+    return NULL; // others missing
+}
 static AXError StubChange(void) { gChanges++; return kAXErrorFailure; }
 static void StubPost(pid_t pid, CGEventRef e) { gPosts++; gPostPid = pid; }
 static CGEventFlags StubFlags(CGEventSourceStateID s) { return s == kCGEventSourceStateHIDSystemState ? gHID : gSession; }
@@ -196,6 +202,21 @@ int main(void) {
         CHECK(!MKPieces([NSString stringWithCharacters:lone length:3]) && !MKPieces([NSString stringWithCharacters:low length:1]) &&
               !MKPieces([NSString stringWithCharacters:tail length:2]), "refused: lone surrogates");
 
+        // ---- window-point symbol missing. Must stay before anything that finds it: Hub.m never looks again after that.
+        {
+            FakeWorld *w = [FakeWorld new];
+            MKHub *h = Live(w);
+            [h input:@"up" x:720 y:988]; Spin(0.4);
+            int total = 0;
+            for (id e in w.events) total += (int)CGEventGetIntegerValueField((__bridge CGEventRef)e, kCGScrollWheelEventPointDeltaAxis1);
+            CHECK(total == 160 && [h.scrollStatus hasPrefix:@"送信済み"], "scroll works without the optional window-point symbol");
+            [w.events removeAllObjects];
+            CHECK(![h input:@"tap" x:720 y:988] && ![h input:@"right" x:720 y:988], "click refused without the window-point symbol");
+            Spin(0.1);
+            CHECK(w.events.count == 0, "refused click sends nothing, not even a release");
+        }
+        gHasPoint = YES; // everything below runs with the stub setter
+
         // ---- delivery
         FakeWorld *w = [FakeWorld new];
         MKHub *h = Begin(w);
@@ -279,7 +300,7 @@ int main(void) {
         [h input:@"up" x:720 y:988]; Spin(0.4);
         int total = 0;
         for (id e in w.events) total += (int)CGEventGetIntegerValueField((__bridge CGEventRef)e, kCGScrollWheelEventPointDeltaAxis1);
-        CHECK(total == 160 && [h.scrollStatus hasPrefix:@"送信済み"], "scroll works without the optional window-point symbol");
+        CHECK(total == 160 && [h.scrollStatus hasPrefix:@"送信済み"], "scroll after text: full distance");
         [w.events removeAllObjects];
 
         // ---- between pieces

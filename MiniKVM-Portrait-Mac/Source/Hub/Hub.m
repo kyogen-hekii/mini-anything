@@ -159,11 +159,17 @@ static void MKAim(CGEventRef e, CGPoint p, CGWindowID wid) {
 
 typedef void (*MKSetPointFn)(CGEventRef, CGPoint);
 
-// Undocumented and optional: the point inside the window, from its top-left corner. Skipped when missing.
+// Undocumented, NULL when missing. A miss is looked up again next time.
+static MKSetPointFn MKSetPoint(void) {
+    static _Atomic(MKSetPointFn) known;
+    MKSetPointFn fn = known;
+    if (!fn) known = fn = (MKSetPointFn)dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+    return fn;
+}
+
+// The point inside the window, from its top-left corner. Skipped when missing: scrolls do without, a new press does not.
 static void MKSetWindowPoint(CGEventRef e, CGPoint local) {
-    static MKSetPointFn fn;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ fn = (MKSetPointFn)dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation"); });
+    MKSetPointFn fn = MKSetPoint();
     if (fn) fn(e, local);
 }
 
@@ -1008,13 +1014,20 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     _editor = nil;
 }
 
+// Down and up carry the same point, window point, window and process, wherever the window is by then.
 - (BOOL)button:(BOOL)down {
+    CGPoint local = CGPointMake(_heldPoint.x - _placed.origin.x, _heldPoint.y - _placed.origin.y);
+    BOOL inside = local.x >= 0 && local.y >= 0 && local.x < _placed.size.width && local.y < _placed.size.height; // NO for NAN too
+    // Without its window point a click reads as (-1, height + 1) in the app. Then nothing is pressed; a release always goes out.
+    if (down && (!inside || !MKSetPoint())) return NO;
     CGEventType type = _right ? (down ? kCGEventRightMouseDown : kCGEventRightMouseUp)
                               : (down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp);
     CGEventRef e = CGEventCreateMouseEvent(NULL, type, _heldPoint, _right ? kCGMouseButtonRight : kCGMouseButtonLeft);
     if (!e) return NO;
     CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
+    CGEventSetIntegerValueField(e, kCGEventTargetUnixProcessID, _world.pid);
     MKAim(e, _heldPoint, _world.wid);
+    MKSetWindowPoint(e, local);
     [_world post:e];
     CFRelease(e);
     return YES;

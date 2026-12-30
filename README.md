@@ -1,8 +1,10 @@
 ﻿# mini-anything
 
-## [MiniKVM Portrait 0.4.0（Mac・iPad）](MiniKVM-Portrait-Mac/はじめに.md)
+## [MiniKVM Portrait 0.4.1（Mac・iPad）](MiniKVM-Portrait-Mac/はじめに.md)
 
-iPad miniの縦画面でRex、Chrome、Claude Desktopのウィンドウを切り替える試用版です。Macアプリと[iPad用ブックマーク](MiniKVM-Portrait-Mac/iPad/bookmark.txt)は、ともに0.4.0を使用してください。
+[Mac用ZIPとiPad用TXTをダウンロード](https://github.com/kyogen-hekii/mini-anything/releases/tag/portrait-v0.4.1)
+
+iPad miniの縦画面でRex、Chrome、Claude Desktopのウィンドウを切り替える試用版です。Macアプリと[iPad用ブックマーク](MiniKVM-Portrait-Mac/iPad/bookmark.txt)は、ともに0.4.1を使用してください。
 
 公開版のブックマークを使う前に、手元のコピーで `comet.example.invalid` または `comet-alt.example.invalid` を実際の接続先ホスト名かIPアドレスに置き換えてください。接続先を設定したファイルは公開しないでください。
 

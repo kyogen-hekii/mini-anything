@@ -15,8 +15,9 @@ static BOOL RealPoint(CGEventRef e, CGPoint *out) { // NO when this macOS has no
     if (real) *out = real(e);
     return real != NULL;
 }
+static BOOL gNoSetter; // as on a macOS without the function. Only works until the Hub has found it once
 static void *StubSym(void *handle, const char *name) {
-    return strcmp(name, "CGEventSetWindowLocation") ? dlsym(handle, name) : (void *)StubSetPoint;
+    return strcmp(name, "CGEventSetWindowLocation") ? dlsym(handle, name) : gNoSetter ? NULL : (void *)StubSetPoint;
 }
 #define dlsym StubSym
 
@@ -298,6 +299,101 @@ static BOOL Aimed(FakeWorld *w, CGPoint global, CGPoint local) {
     return ok;
 }
 
+// Exactly one down and one up of this button and nothing else, both aimed at this global point, window point, window and process.
+static BOOL Pressed(FakeWorld *w, BOOL right, CGPoint global, CGPoint local) {
+    BOOL ok = w.events.count == 2 && w.locals.count == 2;
+    for (NSUInteger i = 0; ok && i < 2; i++) {
+        CGEventRef e = Event(w, i);
+        CGPoint real = local;
+        ok = CGEventGetType(e) == (right ? (i ? kCGEventRightMouseUp : kCGEventRightMouseDown) : (i ? kCGEventLeftMouseUp : kCGEventLeftMouseDown));
+        ok = ok && Near(CGEventGetLocation(e), global) && Near(w.locals[i].pointValue, local);
+        ok = ok && (!RealPoint(e, &real) || Near(real, local));
+        ok = ok && CGEventGetIntegerValueField(e, kCGMouseEventButtonNumber) == (right ? 1 : 0) && CGEventGetIntegerValueField(e, kCGMouseEventClickState) == 1;
+        ok = ok && CGEventGetIntegerValueField(e, kCGEventTargetUnixProcessID) == kPID && CGEventGetIntegerValueField(e, (CGEventField)51) == 77;
+        ok = ok && CGEventGetIntegerValueField(e, kCGMouseEventWindowUnderMousePointer) == 77 &&
+             CGEventGetIntegerValueField(e, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent) == 77;
+        ok = ok && !(CGEventGetFlags(e) & (kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kCGEventFlagMaskCommand));
+        if (!ok) printf("     event %lu: type %d at %.2f,%.2f window point %.2f,%.2f read back %.2f,%.2f\n", (unsigned long)i, (int)CGEventGetType(e),
+                        CGEventGetLocation(e).x, CGEventGetLocation(e).y, w.locals[i].pointValue.x, w.locals[i].pointValue.y, real.x, real.y);
+    }
+    return ok;
+}
+
+// Must run before anything else finds the function.
+static void TestNoSetter(void) {
+    gNoSetter = YES;
+    FakeWorld *w = [FakeWorld new];
+    MKHub *h = Start(w, 1.0);
+    BOOL ok = gFrames >= 1 && ![h input:@"tap" x:301 y:1503] && ![h input:@"right" x:301 y:1503];
+    Spin(0.15);
+    CHECK(ok && !w.events.count, "no window point function: left and right refused, nothing posted");
+    gNoSetter = NO;
+    ok = [h input:@"tap" x:301 y:1503];
+    Spin(0.15);
+    CHECK(ok && Pressed(w, NO, CGPointMake(290.75, 757.75), CGPointMake(150.75, 751.75)), "a refused press holds nothing: the next one goes out");
+    [h stop];
+}
+
+static void TestButtons(void) {
+    // The window points of pixels 301,1503 and 1397,288 are worked out by hand, not with MKMap.
+    static const struct { const char *name; CGRect screen; CGFloat minWidth; CGRect window; CGPoint a, b; } c[] = {
+        { "main display", {{0, 0}, {1000, 1000}}, 0, {{140, 6}, {720, 988}}, {150.75, 751.75}, {698.75, 144.25} },
+        { "display left of and above the main one", {{-1500, -300}, {1000, 1000}}, 0, {{-1360, -294}, {720, 988}}, {150.75, 751.75}, {698.75, 144.25} },
+        { "display right of and above the main one", {{1728, -1080}, {1920, 1080}}, 0, {{2328, -1034}, {720, 988}}, {150.75, 751.75}, {698.75, 144.25} },
+        { "small window, scaled up", {{100, 37}, {1000, 600}}, 0, {{381, 37}, {437, 600}}, {91.56046, 456.52834}, {424.39715, 87.60121} },
+        { "wide window, letterboxed", {{0, 0}, {1000, 1000}}, 900, {{50, 6}, {900, 988}}, {188.4375, 816.45920}, {873.4375, 57.18027} },
+    };
+    for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
+        FakeWorld *w = [FakeWorld new];
+        w.minWidth = c[i].minWidth;
+        MKHub *h = StartOn(w, c[i].screen, 1.0);
+        CGPoint o = c[i].window.origin;
+        BOOL ok = CGRectEqualToRect(w.now, c[i].window);
+        printf("     %s, window at %.0f,%.0f, %.0fx%.0f\n", c[i].name, o.x, o.y, c[i].window.size.width, c[i].window.size.height);
+        CHECK(ok, "buttons: window where expected");
+        for (int k = 0; k < 4; k++) {
+            BOOL right = k & 1;
+            CGPoint local = k < 2 ? c[i].a : c[i].b, global = CGPointMake(o.x + local.x, o.y + local.y);
+            Clear(w);
+            ok = [h input:right ? @"right" : @"tap" x:k < 2 ? 301 : 1397 y:k < 2 ? 1503 : 288] && w.events.count == 1;
+            Spin(0.15);
+            CHECK(ok && CGRectContainsPoint(w.now, global) && Pressed(w, right, global, local),
+                  ((const char *[]){"left, low on the left side", "right, low on the left side", "left, high on the right side", "right, high on the right side"})[k]);
+        }
+
+        // Released by stop, with the window moved, covered and out of focus by then: still the point and window that were pressed.
+        BOOL right = i & 1;
+        Clear(w);
+        ok = [h input:right ? @"right" : @"tap" x:301 y:1503] && w.events.count == 1;
+        w.now = CGRectOffset(w.now, 40, -25); w.covered = YES; w.focusValue = 0;
+        [h stop];
+        ok = ok && Pressed(w, right, CGPointMake(o.x + c[i].a.x, o.y + c[i].a.y), c[i].a);
+        Spin(0.15);
+        CHECK(ok && w.events.count == 2, right ? "right, released by stop: where it was pressed, once" : "left, released by stop: where it was pressed, once");
+    }
+
+    FakeWorld *w = [FakeWorld new];
+    MKHub *h = StartOn(w, CGRectMake(-1500, -300, 1000, 1000), 1.0); // window at -1360,-294, 720x988
+    const CGPoint bad[] = { {-1361, 695}, {-1360.01, 0}, {-640, 0}, {-1000, -294.01}, {-1000, 694}, {150.75, 751.75}, {NAN, 0}, {-1000, NAN}, {INFINITY, 0}, {-1000, -INFINITY} };
+    BOOL ok = YES;
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) ok = ok && ![h press:bad[i] right:NO] && ![h press:bad[i] right:YES];
+    Spin(0.15);
+    CHECK(ok && !w.events.count, "points outside the window or not numbers: never pressed");
+    CGRect was = w.now;
+    for (NSString *action in @[ @"tap", @"right" ]) {
+        w.focusValue = -1; ok = ok && ![h input:action x:301 y:1503]; w.focusValue = 1;
+        w.covered = YES; ok = ok && ![h input:action x:301 y:1503]; w.covered = NO;
+        w.now = CGRectOffset(was, 30, 0); ok = ok && ![h input:action x:301 y:1503]; w.now = was;
+        w.block = @"lock"; ok = ok && ![h input:action x:301 y:1503]; w.block = nil;
+    }
+    Spin(0.15);
+    CHECK(ok && !w.events.count, "left and right refused: dialog, covered, moved, locked");
+    ok = [h input:@"right" x:301 y:1503];
+    Spin(0.15);
+    CHECK(ok && Pressed(w, YES, CGPointMake(-1209.25, 457.75), CGPointMake(150.75, 751.75)), "after the refusals: pressed as usual");
+    [h stop];
+}
+
 static void TestScroll(void) {
     CGPoint real;
     id blank = CFBridgingRelease(CGEventCreate(NULL));
@@ -320,8 +416,7 @@ static void TestScroll(void) {
     [h input:@"tap" x:720 y:988];
     ok = ![h input:@"up" x:720 y:988] && [h.scrollStatus isEqual:@"拒否：ボタンを操作中です"];
     Spin(0.15);
-    CHECK(ok && w.events.count == 2 && isnan(w.locals[0].pointValue.x) && CGEventGetIntegerValueField(Event(w, 0), kCGEventTargetUnixProcessID) != kPID,
-          "tap: unchanged by the scroll fields, scroll refused while held");
+    CHECK(ok && Pressed(w, NO, CGPointMake(500.25, 500.25), CGPointMake(360.25, 494.25)), "tap: aimed like the scroll, scroll refused while held");
 
     // Same place: one gesture. Another place: a new one.
     Clear(w);
@@ -810,6 +905,7 @@ static void TestFirst(void) {
 
 int main(void) {
     @autoreleasepool {
+        TestNoSetter();
         CGPoint p = CGPointZero;
         CHECK(CGRectEqualToRect(MKFit(CGRectMake(0, 0, 1440, 1976), 1), CGRectMake(0, 0, 1440, 1976)), "fit: 1x full");
         CHECK(CGSizeEqualToSize(MKFit(CGRectMake(0, 25, 1800, 1100), 2).size, CGSizeMake(720, 988)), "fit: 2x native cap");
@@ -921,6 +1017,7 @@ int main(void) {
         w = [FakeWorld new]; w.strict = YES; w.process =Run(Fake(@"org.example.other", @"Rex"));
         h = Start(w, 0.6);
         CHECK(gErrors == 1 && gFrames == 0 && w.raises == 0 && w.captures == 0 && CGRectEqualToRect(w.now, kOriginal), "identity changed: begin fails, nothing touched");
+        TestButtons();
         TestScroll();
         TestFlow();
         TestSwitch();

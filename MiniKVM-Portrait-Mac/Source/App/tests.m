@@ -116,7 +116,7 @@ static void geometry(NSString *dir) {
     VPCompose(s, z, 0, 0, 7, YES); // 帯なしなら対応表示も出さない
     size_t bad = 0; for (int v = 0; v < VPH; v++) for (int u = 0; u < VPW; u++) bad += z[(size_t)u * VOW + 2267 - v] != (s[(size_t)v * VPW + u] | 0xFF000000);
     OK(bad == 0);
-    const uint32_t V[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFF00FF}; // 0.4.0 の目印
+    const uint32_t V[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFF00FF00}; // 0.4.1 の目印
     bad = 0; for (int y = 0; y < VOH; y++) for (int x = 0; x < VOW; x++) { // 余白は目印以外すべて同じ暗色。帯なしの時、右にあるのは版の目印だけ
         if (x >= 292 && x < 2268) continue;
         uint32_t e = x >= 96 && x < 160 && y >= 512 && y < 896 ? L[(y - 512) / 48] : x >= 2352 && x < 2416 && y >= 1056 && y < 1200 ? V[(y - 1056) / 48] : 0xFF0B0D10; bad += z[(size_t)y * VOW + x] != e; }
@@ -312,7 +312,7 @@ static void status(NSString *dir) { // 左余白と操作パネルの受信状�
     c = Ready(); [c preview:nil]; OK(!c.statusLabel && c.receiver.hidden); [c stop:nil];
 }
 // 版の目印: 3 枚のすべての画素と周囲、向き、画面に出した時の重なりを、合成の定数を使わずに確かめる
-static const uint32_t kMarkWant[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFF00FF};
+static const uint32_t kMarkWant[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFF00FF00};
 static BOOL Marked(CGImageRef i) {
     if (!i || CGImageGetWidth(i) != 2560 || CGImageGetHeight(i) != 1440) return NO;
     CFDataRef d = CGDataProviderCopyData(CGImageGetDataProvider(i)); const uint32_t *p = (const uint32_t *)CFDataGetBytePtr(d); size_t rb = CGImageGetBytesPerRow(i) / 4, bad = 0;
@@ -337,7 +337,7 @@ static void marker(NSString *dir) {
         return q && fabs(q.redComponent - ((w >> 16) & 255) / 255.) < 0.02 && fabs(q.greenComponent - ((w >> 8) & 255) / 255.) < 0.02 && fabs(q.blueComponent - (w & 255) / 255.) < 0.02; };
     for (int i = 0; i < 3; i++) for (int e = 0; e < 5; e++) OK(at(2352 + (const int[]){2, 61, 2, 61, 32}[e], 1056 + i * 48 + (const int[]){2, 2, 45, 45, 24}[e], kMarkWant[i]));
     OK(at(2348, 1130, 0xFF0B0D10) && at(2420, 1130, 0xFF0B0D10) && at(2384, 1050, 0xFF0B0D10) && at(2384, 1206, 0xFF0B0D10) && at(128, 536, 0xFF00FFFF) && at(2384, 536, 0xFFFF00FF)); // 以前の目印と帯も元の位置
-    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"output-040.png"] atomically:YES]);
+    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"output-041.png"] atomically:YES]);
     gKeys(@"web", 0, 0); Wait(1, ^BOOL { return c.session.role == 2; }); Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); OK(Px(Shown(c), 2360, 520) == 0xFF0B0D10 && Marked(Shown(c))); // 切替中
     Arm(c); c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); OK(Px(Shown(c), 2360, 520) == 0xFF0B0D10 && Marked(Shown(c))); // 表示のみ
     [c stop:nil]; c = Ready(); [c preview:nil]; gFrame(gGood, @""); OK(Shown(c) == gGood); [c stop:nil]; // Mac内の確認には何も描き足さない
@@ -347,25 +347,25 @@ static double Widest(NSTextField *l) { // 折り返さない時の最も長い�
 }
 static void version(NSString *dir) { // 版の表示、残り時間、4時間の案内
     NSString *src = [@__FILE__ stringByDeletingLastPathComponent]; NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:[src stringByAppendingPathComponent:@"Info.plist"]];
-    OK([kVersion isEqual:@"0.4.0"] && [p[@"CFBundleShortVersionString"] isEqual:kVersion] && [p[@"CFBundleVersion"] isEqual:@"5"] && [p[@"CFBundleIdentifier"] isEqual:@"local.minikvm.portrait"]);
+    OK([kVersion isEqual:@"0.4.1"] && [p[@"CFBundleShortVersionString"] isEqual:kVersion] && [p[@"CFBundleVersion"] isEqual:@"6"] && [p[@"CFBundleIdentifier"] isEqual:@"local.minikvm.portrait"]);
     const double t[9] = {14400, 14399.2, 14399, 3600, 3599.5, 3599, 59, 0, -5}; NSArray *w = @[@"4:00:00", @"4:00:00", @"3:59:59", @"1:00:00", @"1:00:00", @"0:59:59", @"0:00:59", @"0:00:00", @"0:00:00"];
     for (int i = 0; i < 9; i++) OK([MKClock(t[i]) isEqual:w[i]]);
     OK([MKSpan(14400) isEqual:@"4時間"] && [MKSpan(1800) isEqual:@"30分"] && [MKSpan(5400) isEqual:@"90分"]);
-    MKController *c = Ready(); OK(c.session.limit == 14400 && [c.panel.title isEqual:@"MiniKVM Portrait v0.4.0"]);
+    MKController *c = Ready(); OK(c.session.limit == 14400 && [c.panel.title isEqual:@"MiniKVM Portrait v0.4.1"]);
     BOOL told = NO; for (NSView *v in c.panel.contentView.subviews) if ([v isKindOfClass:NSTextField.class]) { NSString *s = ((NSTextField *)v).stringValue; told |= [s containsString:@"4時間で自動停止します"]; OK(![s containsString:@"30分"]); } OK(told);
     // 題名は、閉じるなどのボタンを除いた幅に収まる
     double tw = [c.panel.title sizeWithAttributes:@{NSFontAttributeName: [NSFont titleBarFontOfSize:0]}].width; OK(tw < kPanelW - 2 * NSMaxX([c.panel standardWindowButton:NSWindowZoomButton].frame));
     NSString *(^texts)(void) = ^{ NSMutableArray *a = [NSMutableArray new]; for (NSView *v in c.panel.contentView.subviews) if ([v isKindOfClass:NSTextField.class]) [a addObject:((NSTextField *)v).stringValue]; return [a componentsJoinedByString:@"\n"]; };
-    NSTextField *l; BOOL (^room)(void) = ^BOOL { [c refresh]; NSTextField *x = c.leftLabel; return Fits(x) && Widest(x) <= NSWidth(x.frame) - 4 && [x.stringValue hasPrefix:@"MiniKVM Portrait v0.4.0\n"]; };
+    NSTextField *l; BOOL (^room)(void) = ^BOOL { [c refresh]; NSTextField *x = c.leftLabel; return Fits(x) && Widest(x) <= NSWidth(x.frame) - 4 && [x.stringValue hasPrefix:@"MiniKVM Portrait v0.4.1\n"]; };
     [c go:nil]; l = c.leftLabel; OK(room() && [l.stringValue containsString:@"\n残り 4:00:00\n"] && [l.stringValue hasSuffix:@"操作の準備中"]);
     for (int r = 1; r <= 3; r++) { // どの役割・状態でも余白の枠と操作パネルに収まる
         if (r > 1) { gKeys(r == 2 ? @"web" : @"claude", 0, 0); Wait(1, ^BOOL { return c.session.role == r; }); OK(room()); Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); } // 前の役割の帯が消えてから確かめ直す
-        Arm(c); gFrame(gGood, @"縮小 元画素2880×3952"); OK(c.session.role == r && room() && [l.stringValue hasSuffix:@"iPadから操作できます"]); PanelPNG(c, dir, @"panel-040.png", NSAppearanceNameAqua);
+        Arm(c); gFrame(gGood, @"縮小 元画素2880×3952"); OK(c.session.role == r && room() && [l.stringValue hasSuffix:@"iPadから操作できます"]); PanelPNG(c, dir, @"panel-041.png", NSAppearanceNameAqua);
     }
     [c.session second:CACurrentMediaTime() + 3661]; OK([l.stringValue containsString:@"\n残り 2:58:"] && room() && [texts() containsString:@"残り 2:58:"]);
     [c.session second:CACurrentMediaTime() + 14390]; OK([l.stringValue containsString:@"\n残り 0:00:"] && room());
     [c.session second:CACurrentMediaTime()]; NSView *v = c.output.contentView; NSRect m = NSMakeRect(0, 0, VOX, 560); NSBitmapImageRep *b = [v bitmapImageRepForCachingDisplayInRect:m]; [v cacheDisplayInRect:m toBitmapImageRep:b];
-    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"margin-040.png"] atomically:YES]);
+    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"margin-041.png"] atomically:YES]);
     c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; OK(room() && [l.stringValue hasSuffix:@"表示のみ"]); [c stop:nil];
 }
 static void suspends(void) { // 休止・消灯・ユーザ切替・終了の実際の通知で、受付を解き、窓を戻し、出力を閉じる。通知はこのプロセスの中だけに流す

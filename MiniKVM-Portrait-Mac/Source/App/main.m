@@ -1,4 +1,4 @@
-// MiniKVM Portrait 0.4.0 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
+// MiniKVM Portrait 0.4.1 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
 // 起動しただけでは何も取得・移動・登録しない。利用者が窓を選んで開始した間だけ動く。
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -31,8 +31,8 @@
 
 #pragma mark - 幾何と合成 (左上原点・物理ピクセル。Final/Release/main.m と同じ配置)
 enum { VPW = 1440, VPH = 1976, VOW = 2560, VOH = 1440, VOX = 292, VMX = 96, VMY = 512, VMW = 64, VMH = 48, MKSX = 2352, MKCY = 800, MKVY = 1056 };
-static NSString *const kVersion = @"0.4.0"; // Info.plist と同じ値。上げる時は kVersionMark も必ず見直す
-static const uint32_t kVersionMark[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFF00FF}; // 0.4.0 だけの版の目印 (上から 水色 / 黄 / 赤紫)
+static NSString *const kVersion = @"0.4.1"; // Info.plist と同じ値。上げる時は kVersionMark も必ず見直す
+static const uint32_t kVersionMark[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFF00FF00}; // 0.4.1 だけの版の目印 (上から 水色 / 黄 / 緑)
 _Static_assert(MKSX >= VOX + VPH && MKSX + VMW <= VOW && MKVY >= MKCY + 4 * VMH && MKVY + 3 * VMH <= VOH, "版の目印は右余白の空きに収める");
 static const uint32_t kMargin = 0xFF0B0D10, kBlank = 0xFF1A1D22;
 static const uint32_t kMarker[8] = {0xFF00FFFF, 0xFFFF00FF, 0xFFFFFF00, 0xFF00FF00, 0xFF0000FF, 0xFFFF0000, 0xFFFFFFFF, 0xFF00FFFF};
