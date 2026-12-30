@@ -124,21 +124,26 @@ int main(void) {
         CHECK([rex->_in isEqual:(@[@[@"flow15", @1395, @1914]])], "only exact short scroll names pass, on a Link without flowAvailable too");
         [rex->_in removeAllObjects]; Send(@"padKey", 5, 1446); Send(T(@"padKey"), 0, 0); Send(T(@"padKey"), 5, 1446); Send(@"padKey", 5, 0); Send(@"padKey", 0, 1446);
         CHECK([rex->_in isEqual:(@[@[@"padKey", @5, @1446], @[T(@"padKey"), @0, @0]])], "a pad key is not text, and text is not a pad key");
+        [rex->_in removeAllObjects]; Send(@"padBurst", 0x555, 1446); Send(T(@"padBurst"), 0, 0); Send(T(@"padBurst"), 0x555, 1446); Send(@"padBurst", 0x505, 1446); Send(@"padBurst", 0, 0); Send(@"padBurst", 5, 1446);
+        CHECK([rex->_in isEqual:(@[@[@"padBurst", @1365, @1446], @[T(@"padBurst"), @0, @0]])], "a burst arrives as one action, is not text, and text is not a burst");
+        [rex->_in removeAllObjects]; Send(T(@"秘密"), 0, 0); Send(@"padBurst", 0x550, 1446); Send(@"padKey", 5, 1446); Send(T(@"秘密"), 0, 0);
+        CHECK([rex->_in isEqual:(@[@[T(@"秘密"), @0, @0], @[@"padBurst", @1360, @1446], @[@"padKey", @5, @1446], @[T(@"秘密"), @0, @0]])], "text, bursts and single keys keep their order");
 
         // Role change: the old Hub gets nothing more, the new one only after arming
         [rex->_in removeAllObjects]; Send(@"web", 0, 0); Spin(0.02);
         CHECK(gHubs.count == 2 && rex->_stopped && gHubs[1]->_got == gChoices[1] && link->_role == 0, "switched to Chrome, link muted");
-        MKHub *web = gHubs[1]; Send(T(@"秘密"), 0, 0); Frame(rex); Spin(0.02);
-        CHECK(s.state == MKPreparing && rex->_in.count == 0 && web->_in.count == 0, "text during a switch is dropped, late old frame ignored");
-        Frame(web); Spin(0.01); CHECK(Arm(s), "armed for Chrome");
+        MKHub *web = gHubs[1]; Send(T(@"秘密"), 0, 0); Send(@"padBurst", 0x555, 1446); Frame(rex); Spin(0.02);
+        CHECK(s.state == MKPreparing && rex->_in.count == 0 && web->_in.count == 0, "text and bursts during a switch are dropped, late old frame ignored");
+        Frame(web); Spin(0.01); Send(@"padBurst", 0x555, 1446); CHECK(!s.armed && web->_in.count == 0, "a burst before arming is dropped"); CHECK(Arm(s) && web->_in.count == 0, "armed for Chrome, nothing was kept back");
+        Send(@"padBurst", 0x112, 1446); CHECK(rex->_in.count == 0 && [web->_in isEqual:(@[@[@"padBurst", @274, @1446]])], "a burst goes to the current role only"); [web->_in removeAllObjects];
         Send(T(@"秘密"), 0, 0); CHECK(rex->_in.count == 0 && web->_in.count == 1, "text goes to the current role only");
 
         // Control off, on again, stop: late callbacks do nothing
         [s setControl:NO]; link->_h(T(@"秘密"), 0, 0); CHECK(web->_in.count == 1, "control off drops text");
         [s setControl:YES]; link->_h(T(@"秘密"), 0, 0); Send(T(@"秘密"), 0, 0); CHECK(gLink != link && web->_in.count == 1 && !s.armed, "new link must arm again");
         CHECK(Arm(s), "armed again"); Send(T(@"秘密"), 0, 0); link->_h(T(@"秘密"), 0, 0); CHECK(web->_in.count == 2, "only the current link counts");
-        Send(@"stop", 0, 0); Spin(0.02); Send(T(@"秘密"), 0, 0);
-        CHECK(s.state == MKIdle && web->_stopped && web->_in.count == 2, "text after stop is dropped");
+        Send(@"stop", 0, 0); Spin(0.02); Send(T(@"秘密"), 0, 0); Send(@"padBurst", 0x555, 1446);
+        CHECK(s.state == MKIdle && web->_stopped && web->_in.count == 2, "text and bursts after stop are dropped");
 
         // Same PID and window, different app: the choice is lost, never adopted
         NSDictionary *old = gChoices[0]; gChoices = @[Choice(1, @"b.other"), gChoices[1], gChoices[2]];

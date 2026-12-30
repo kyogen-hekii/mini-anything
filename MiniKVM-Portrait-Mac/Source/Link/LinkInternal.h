@@ -20,7 +20,9 @@ typedef struct { int op, role, x, y; NSTimeInterval start; } MKLinkPacket;
 NSString *MKLinkEncode(int op, int role, int x, int y);
 // Six letters: C, role, floor(u*16/1440), floor(v*16/1976), step, check. Grid clamped to 0..15. nil for a bad role or step.
 NSString *MKLinkEncodeFlow(int role, double u, double v, int step);
-NSString *MKLinkActionName(int op); // nil for the text opcodes 10..12. 13 = padKey. 16..31 = flow0..flow15, internal, never on the wire
+// Six letters: C, 8+role, a, 8+b, c, check. a = 1..6, b and c = 0..6, 0 = no key and only at the end. nil otherwise.
+NSString *MKLinkEncodeBurst(int role, int a, int b, int c);
+NSString *MKLinkActionName(int op); // nil for the text opcodes 10..12. 13 = padKey. Internal, never on the wire: 16..31 = flow0..flow15, 32 = padBurst
 int MKLinkKeyForLetter(unichar letter); // -1 when not in the protocol
 
 // Every system call Link makes, replaceable so tests never register a real key.

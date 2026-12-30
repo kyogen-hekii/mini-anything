@@ -204,8 +204,14 @@ static NSArray<NSString *> *MKPieces(NSString *text) {
 }
 
 // ---- Pad keys --------------------------------------------------------------
-static const int kMKPadMark = 0x5A6; // y of every valid padKey
+static const int kMKPadMark = 0x5A6; // y of every valid padKey and padBurst
 static const double kMKPadWait = 0.5; // each key waits at most this long for the modifiers
+static const double kMKPadPoll = 0.005; // how often a waiting key looks whether the modifiers are up
+static const double kMKPadWatch = 0.02; // and, while they are held, whether the target is still fine
+static const double kMKPadLook = 0.3; // a full look at the target app counts this long, as long as its mark stays the same
+static const double kMKPadSlow = 0.1; // answers that took longer than this may be out of date: no key goes out before another look
+static const double kMKPadSteer = 1; // after an arrow, return, esc or tab a slow target may still move the focus because of it
+static const double kMKPadStale = 1.5; // no key goes out later than this after it came in, however long the target took to answer
 static const double kMKHaasWait = 0.3; // a Haas request gives the keys of the link this long to come up, then goes out anyway
 static const double kMKHaasStale = 1.5; // but never this late, whatever held it up
 static const double kMKHaasLook = 0.3; // no further optional question to the target app after this long
@@ -222,6 +228,15 @@ static BOOL MKPadKey(int x, CGKeyCode *code, CGEventFlags *flags) {
     *code = codes[x - 1];
     *flags = x <= 4 ? kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn : x == 6 ? kCGEventFlagMaskSecondaryFn : (CGEventFlags)0;
     return YES;
+}
+
+// The 1 to 3 pad keys of a burst, first to last: (a<<8)|(b<<4)|c, each 1 to 6, only places at the end may be 0. nil for anything
+// else. Return, esc, tab and Haas (7 to 11) are never part of one.
+static NSArray<NSNumber *> *MKBurst(int x) {
+    if (x < 0x100 || x > 0x666) return nil;
+    int a = x >> 8, b = (x >> 4) & 15, c = x & 15;
+    if (b > 6 || c > 6 || (c && !b)) return nil;
+    return c ? @[@(a), @(b), @(c)] : b ? @[@(a), @(b)] : @[@(a)];
 }
 
 // The executable to hand a request to: what is running must be the main executable its own Haas bundle names. nil otherwise.
@@ -255,6 +270,7 @@ static double MKNow(void);
 - (BOOL)clearAt:(CGPoint)p;
 - (id)editor; // focused ordinary text field of the target, nil when anything is unclear
 - (BOOL)keyable; // a plain key would reach the target window and nothing protected. Needs no text field: Rex may not report one
+- (NSArray *)keyMark; // what the answer of keyable hangs on, from a few quick questions, the focused element first. Equal marks: nothing came or went. nil when unclear or protected
 - (int)haasTrouble; // why no toggle may go out for the target: 0 nothing, 5 the focus is elsewhere, 6 something protected or a dialog
 - (NSArray<NSRunningApplication *> *)haasApps;
 - (BOOL)haasBusy; // the last request is still being handed over
@@ -592,6 +608,23 @@ static BOOL MKCGFrame(CGWindowID wid, pid_t pid, CGRect *out) {
     return !IsSecureEventInputEnabled(); // the queries above take time
 }
 
+// The focused element, its kind, and the windows of the app above the target: a dialog, sheet or menu that opens is one more.
+// The same few questions however many windows and parts the app has. It never allows a key by itself, see padLook.
+- (NSArray *)keyMark {
+    id e = nil, kind = nil;
+    if (!_app || !MKKnown(_app, kAXFocusedUIElementAttribute, &e)) return nil;
+    if (e && (CFGetTypeID((__bridge CFTypeRef)e) != AXUIElementGetTypeID() || !MKKnown(e, kAXSubroleAttribute, &kind) ||
+              [kind isEqual:(__bridge id)kAXSecureTextFieldSubrole])) return nil;
+    if (e && !MKOff(e, CFSTR("AXContainsProtectedContent"))) return nil; // the same element can become protected at any time
+    NSArray *above = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenAboveWindow | kCGWindowListExcludeDesktopElements, _wid));
+    if (!above) return nil;
+    NSMutableArray *mark = [NSMutableArray arrayWithObjects:e ?: NSNull.null, kind ?: NSNull.null, nil];
+    for (NSDictionary *d in above)
+        if ([d[(__bridge NSString *)kCGWindowOwnerPID] intValue] == _pid) [mark addObject:d[(__bridge NSString *)kCGWindowNumber] ?: NSNull.null];
+    return IsSecureEventInputEnabled() ? nil : mark; // the queries above take time
+}
+
 - (NSArray<NSRunningApplication *> *)haasApps { return [NSRunningApplication runningApplicationsWithBundleIdentifier:kMKHaasID]; }
 
 // Haas gets a command, never a key, so unlike keyable this refuses only what is known to be wrong. What an app does not
@@ -788,6 +821,11 @@ typedef NS_ENUM(int, MKState) { MKIdle, MKPlacing, MKOpening, MKLive, MKDone };
     double _typeUntil;
     // or, in the same place, pad keys
     NSMutableArray<NSArray<NSNumber *> *> *_keys; // pad key and its own deadline, oldest first
+    double _padWatched; // the last look at the target for waiting keys
+    NSArray *_padMark; // the mark at the last full look at the target app that found it safe, nil when the next look must be full
+    double _padLooked; // when that look ended
+    BOOL _padSlow; // the last look took too long, so another one has to confirm it
+    double _padSteered; // the last key of ours that may move the focus by itself
     // one Haas request, apart from text and keys
     NSTimer *_asking;
     int _haas; // kMKPadToggle or kMKPadCancel, 0 for none
@@ -1072,7 +1110,9 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     if (haas) _lastHaasRefusal = 3;
     if (_state != MKLive) { if (scrolls) self.scrollStatus = @"拒否：接続中ではありません"; return NO; }
     if (haas && y == kMKPadMark) return !(_lastHaasRefusal = [self ask:x]);
-    if (pad) return [self pad:x y:y];
+    if (pad) return [self pad:y == kMKPadMark && x >= 1 && x < kMKPadToggle ? @[@(x)] : nil];
+    if ([action isEqualToString:@"padBurst"]) return [self pad:y == kMKPadMark ? MKBurst(x) : nil];
+    _padMark = nil; // a click or text may change what the target shows
     BOOL typing = _typing != nil;
     [self cancelText]; // any new action drops the waiting text, keys or toggle
     [self dropToggle];
@@ -1109,7 +1149,8 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 }
 
 - (BOOL)typeSafe {
-    return [self steady] && [_world focus] == 1 && [[_world editor] isEqual:_editor] && MKNow() <= _typeUntil;
+    // The target may answer late and the Mac may be locked by then, so the lock is looked at after it and the clock last.
+    return [_world focus] == 1 && [[_world editor] isEqual:_editor] && [self steady] && [_world frontmost] && MKNow() <= _typeUntil;
 }
 
 - (void)typeTick {
@@ -1147,35 +1188,70 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     _pieces = nil;
     _editor = nil;
     _keys = nil;
+    _padSlow = NO;
 }
 
 // YES means accepted, as for text. Keys tapped quickly wait together and go out in order. Any other pair is ambiguous, so
-// neither goes out. Never raises the target.
-- (BOOL)pad:(int)x y:(int)y {
-    BOOL valid = y == kMKPadMark && x >= 1 && x < kMKPadToggle;
-    BOOL waiting = _typing || _haas == kMKPadToggle, joins = valid && _keys.count && _keys.count < kMKPadKeys;
+// neither goes out. Never raises the target. A burst is taken whole or not at all, nil is a bad request.
+- (BOOL)pad:(NSArray<NSNumber *> *)keys {
+    double began = MKNow(); // the first look at the target counts too: it can take long
+    BOOL waiting = _typing || _haas == kMKPadToggle, joins = keys.count && _keys.count && _keys.count + keys.count <= kMKPadKeys;
     if (!joins) [self cancelText];
     [self dropToggle];
     [self stopScroll:@"別の操作がありました"];
-    if (!valid || (waiting && !joins)) return NO;
-    if (_held || ![self padSafe]) { [self cancelText]; return NO; }
-    double until = MKNow() + kMKPadWait;
-    if (joins) { [_keys addObject:@[@(x), @(until)]]; return YES; }
-    _keys = [NSMutableArray arrayWithObject:@[@(x), @(until)]];
-    _typing = [self every:0.02 run:^(MKHub *me) { [me padTick]; }];
+    if (!keys.count || (waiting && !joins)) return NO;
+    if (_held || ![self padLook]) { [self cancelText]; return NO; }
+    _padWatched = MKNow();
+    if (_padWatched - began > kMKPadStale) { [self cancelText]; return NO; }
+    NSNumber *until = @(fmin(_padWatched + kMKPadWait, began + kMKPadStale));
+    if (!joins) {
+        _keys = [NSMutableArray array];
+        _typing = [self every:kMKPadPoll run:^(MKHub *me) { [me padTick]; }];
+    }
+    for (NSNumber *x in keys) [_keys addObject:@[x, until]];
     return YES;
 }
 
-- (BOOL)padSafe { return [self steady] && [_world focus] == 1 && [_world frontmost] && [_world keyable]; }
+// Asked before every single key. The full look asks the app about all its windows and parts, too slow for quick taps. It is
+// repeated when its mark is unclear or changed, when it is old, and after anything that may open something or move the focus.
+// 0: nothing may go out. 2: a key may go out now. 1: all is well, but the answers took so long that the focus may have moved
+// meanwhile. Then one more look must find the same mark, in a later turn of the run loop: which app is in front is only news then.
+- (int)padLook {
+    double began = MKNow();
+    if ([_world focus] != 1) return 0;
+    NSArray *mark = [_world keyMark]; // before the full look, so a change during that look shows next time
+    // The focus did move while the target kept waiting keys waiting, and by none of ours: they were meant for the old place.
+    if (_keys.count && (_padSlow || MKNow() - began > kMKPadSlow) && mark && _padMark && ![mark[0] isEqual:_padMark[0]] &&
+        began - _padSteered > kMKPadSteer) return 0;
+    BOOL known = mark && [mark isEqual:_padMark] && MKNow() - _padLooked < kMKPadLook;
+    if (!known) {
+        _padMark = nil;
+        if (![_world keyable]) return 0;
+        _padMark = mark;
+        _padLooked = MKNow(); // from its end, or a slow app would be asked everything again for each key
+    }
+    BOOL sure = MKNow() - began <= kMKPadSlow || (known && _padSlow);
+    _padSlow = !sure;
+    // Last, for the same reason: lock, window and front cost the target app nothing and cannot be held up by it.
+    return ![self steady] || ![_world frontmost] ? 0 : sure ? 2 : 1;
+}
 
 - (void)padTick {
+    double began = MKNow();
     while (_keys.count) {
+        // The modifiers cost nothing to read, so keys leave as soon as they are up. The target is watched less often until then.
+        if ([_world modifiers] && MKNow() - _padWatched < kMKPadWatch) return;
+        _padWatched = MKNow();
         // When the oldest key runs out of time all are dropped: a later one alone could do something else.
-        if (![self padSafe] || MKNow() > _keys[0][1].doubleValue) break;
-        if ([_world modifiers]) return; // the next tick looks again
+        int look = [self padLook];
+        if (!look || MKNow() > _keys[0][1].doubleValue) break;
+        if (look == 1 || [_world modifiers]) return; // the next tick looks again
         int x = _keys[0][0].intValue;
         [_keys removeObjectAtIndex:0];
+        if (x > 6) _padMark = nil; // return, esc and tab open, close and move things
+        if (x <= 4 || x > 6) _padSteered = MKNow(); // so do arrows, in a menu or a list
         if (![self strike:x]) break;
+        if (_keys.count && MKNow() - began > kMKPadSlow) return; // a slow target: let the run loop turn between keys, see padLook
     }
     [self cancelText];
 }

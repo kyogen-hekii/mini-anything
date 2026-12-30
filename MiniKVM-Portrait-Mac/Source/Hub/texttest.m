@@ -46,6 +46,12 @@ static void StubPost(pid_t pid, CGEventRef e) { gPosts++; gPostPid = pid; }
 static CGEventFlags StubFlags(CGEventSourceStateID s) { return s == kCGEventSourceStateHIDSystemState ? gHID : gSession; }
 static CFTypeRef StubSource(void) { return CFRetain(kCFBooleanTrue); }
 
+static NSArray<NSDictionary *> *gAbove; // windows above the target, nil = the query fails
+static CFArrayRef StubList(CGWindowListOption option, CGWindowID wid) {
+    BOOL right = option == (kCGWindowListOptionOnScreenAboveWindow | kCGWindowListExcludeDesktopElements) && wid == 77;
+    return right && gAbove ? CFBridgingRetain(gAbove) : NULL;
+}
+
 // Stands in for NSTask in all of Hub.m, so no process is ever started.
 @interface StubTask : NSObject
 @property (copy) NSURL *executableURL;
@@ -73,6 +79,7 @@ static BOOL gLaunchFails;
 #define CGPreflightScreenCaptureAccess() false
 #define IsSecureEventInputEnabled() gSecure
 #define CGEventPostToPid StubPost
+#define CGWindowListCopyWindowInfo StubList
 #define CGEventSourceFlagsState StubFlags
 #define TISCopyCurrentKeyboardInputSource() StubSource()
 #define TISGetInputSourceProperty(s, k) ((void *)(gASCII ? kCFBooleanTrue : kCFBooleanFalse))
@@ -128,6 +135,7 @@ static TreeWorld *Tree(void) {
     [w setValue:app forKey:@"_app"];
     [w setValue:win forKey:@"_win"];
     [w setValue:NSRunningApplication.currentApplication forKey:@"_running"];
+    gAbove = @[@{ @"kCGWindowNumber": @5, @"kCGWindowOwnerPID": @1 }];
     gSecure = NO;
     return w;
 }
@@ -151,9 +159,13 @@ static BOOL Refused(int node, NSString *key, id value) { // one change to a good
 @property NSMutableArray<NSNumber *> *asked; // Haas requests that got through, YES for cancel
 @property TreeWorld *tree; // when set, the real checks over the fake tree decide what is safe
 @property (copy) void (^onTrouble)(void); // runs while the target is being asked whether a toggle may go out
+@property int full, windows; // full looks so far; windows of the app above the target
+@property BOOL dialog, vague; // one of them is a dialog; the mark cannot be read
+@property (copy) void (^onKeyable)(void); // runs during a full look
 @end
 @implementation FakeWorld
-- (BOOL)keyable { return _tree ? [_tree keyable] : !_secret; }
+- (BOOL)keyable { _full++; if (_onKeyable) _onKeyable(); return _tree ? [_tree keyable] : !_secret && !_dialog; }
+- (NSArray *)keyMark { return _tree ? [_tree keyMark] : _secret || _vague ? nil : @[@"spot", @(_windows)]; }
 - (int)haasTrouble {
     if (_onTrouble) _onTrouble();
     return _tree ? [_tree haasTrouble] : _secret || _focusValue < 0 ? 6 : _focusValue ? 0 : 5;
@@ -173,8 +185,8 @@ static BOOL Refused(int node, NSString *key, id value) { // one change to a good
 - (BOOL)cgFrame:(CGRect *)out { *out = _now; return !_gone; }
 - (void)setFrame:(CGRect)r { _now = r; }
 - (void)raise { _raises++; }
-- (BOOL)frontmost { return _focusValue == 1; }
-- (int)focus { return _focusValue; }
+- (BOOL)frontmost { return _tree.asksFocus ? [_tree frontmost] : _focusValue == 1; }
+- (int)focus { return _tree.asksFocus ? [_tree focus] : _focusValue; }
 - (BOOL)clearAt:(CGPoint)p { return YES; }
 - (id)editor { _looks++; return _tree ? [_tree editor] : _field; }
 - (BOOL)modifiers { return _held; }
@@ -359,6 +371,377 @@ static void TestPad(void) {
     w = [FakeWorld new]; h = Live(w);
     w.held = YES; ok = Pad(h, 1); [h stop]; w.held = NO; Spin(0.1);
     CHECK(ok && !w.events.count, "pad: stop drops a waiting key");
+}
+
+// ---- bursts of pad keys
+static int X(int a, int b, int c) { return (a << 8) | (b << 4) | c; }
+static BOOL Burst(MKHub *h, int a, int b, int c) { return [h input:@"padBurst" x:X(a, b, c) y:1446]; }
+static NSString *Codes(NSArray<NSNumber *> *keys) { // what Struck gives for these pad keys
+    static const int codes[9] = { 123, 125, 126, 124, 51, 117, 36, 53, 48 };
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSNumber *k in keys) [out addObject:@(codes[k.intValue - 1]).stringValue];
+    return [out componentsJoinedByString:@" "];
+}
+
+static void TestBurst(void) {
+    FakeWorld *w = [FakeWorld new];
+    w.field = nil; // no text field needed, as for single keys
+    MKHub *h = Begin(w);
+    CHECK(!Burst(h, 5, 5, 5), "burst: refused before live");
+    Spin(0.7);
+    [[h valueForKey:@"_health"] invalidate];
+    __weak FakeWorld *ww = w;
+    int raises = w.raises, looks = w.looks;
+
+    // Every x there is a use for, and none other.
+    int right = 0;
+    BOOL ok = YES;
+    for (int x = -0x1000; x <= 0x12000; x++) if (MKBurst(x)) right++;
+    for (int a = 1; a <= 6; a++) for (int b = 0; b <= 6; b++) for (int c = 0; c <= (b ? 6 : 0); c++) {
+        NSArray *want = c ? @[@(a), @(b), @(c)] : b ? @[@(a), @(b)] : @[@(a)];
+        ok = ok && [MKBurst(X(a, b, c)) isEqual:want];
+        right--;
+        [w.events removeAllObjects];
+        w.held = YES; ok = ok && Burst(h, a, b, c) && !w.events.count; w.held = NO; [h padTick];
+        ok = ok && [Struck(w) isEqual:Codes(want)];
+    }
+    CHECK(ok && !right, "burst: all 258 valid ones, right keys in order, one down and up each, nothing else is valid");
+    CHECK(w.looks == looks && w.raises == raises, "burst: no text field asked for, target never raised");
+    [w.events removeAllObjects];
+    ok = YES;
+    for (int x = -0x20; x <= 0x1100; x++) if (!MKBurst(x)) ok = ok && ![h input:@"padBurst" x:x y:1446];
+    for (NSNumber *x in @[@(X(1, 0, 5)), @(X(5, 13, 5)), @(X(7, 0, 0)), @(X(5, 7, 0)), @(X(5, 5, 7)), @(X(0, 5, 5)), @(0x555 + 0x1000), @(0x555 + 0x10000), @(0x555 - 0x1000), @INT_MAX, @INT_MIN])
+        ok = ok && ![h input:@"padBurst" x:x.intValue y:1446];
+    Spin(0.05);
+    CHECK(ok && !w.events.count, "burst: gaps, keys 7 to 15, the packet's +8, more bits and negative x refused");
+    ok = YES;
+    for (NSNumber *y in @[@0, @1445, @1447, @-1446, @(1446 + 65536), @INT_MAX, @INT_MIN]) ok = ok && ![h input:@"padBurst" x:0x555 y:y.intValue];
+    for (NSString *bad in @[@"padburst", @"PadBurst", @"padBurst ", @" padBurst", @"padBurst1", @"padBurst\n", @"padKey", @"burst"]) ok = ok && ![h input:bad x:0x555 y:1446];
+    for (int x = 1; x <= 11; x++) ok = ok && ![h input:@"padBurst" x:x y:1446];
+    __block BOOL other = YES;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{ other = Burst(h, 5, 5, 5); dispatch_semaphore_signal(done); });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    Spin(0.05);
+    CHECK(ok && !other && !w.events.count, "burst: other y, names, single key numbers and threads refused");
+
+    // Modifiers, order and time.
+    w.held = YES; ok = Burst(h, 5, 5, 5); Spin(0.2);
+    ok = ok && !w.events.count && [[h valueForKey:@"_typing"] timeInterval] <= 0.005;
+    w.held = NO; [h padTick];
+    ok = ok && [Struck(w) isEqual:@"51 51 51"]; Spin(0.6);
+    CHECK(ok && w.events.count == 6, "burst: waits for the modifiers, then all three at the first look, looked for every 5 ms, no repeat");
+    [w.events removeAllObjects];
+    w.held = YES; ok = Pad(h, 1) && Burst(h, 5, 6, 0) && Pad(h, 7) && Burst(h, 2, 3, 4) && Pad(h, 9); w.held = NO; Spin(0.05);
+    CHECK(ok && [Struck(w) isEqual:Codes(@[@1, @5, @6, @7, @2, @3, @4, @9])], "burst: mixed with single keys, eight in all, everything in the order it came");
+    [w.events removeAllObjects];
+    w.held = YES; ok = Burst(h, 1, 1, 1) && Burst(h, 5, 5, 5) && !Burst(h, 4, 4, 4); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.events.count, "burst: one that does not fit whole is refused whole, what waits is dropped");
+    ok = Burst(h, 4, 4, 0); Spin(0.05);
+    CHECK(ok && [Struck(w) isEqual:@"124 124"], "burst: the next one after a jam goes out alone");
+    [w.events removeAllObjects];
+    w.held = YES; ok = Burst(h, 5, 5, 5); Spin(0.6); w.held = NO; Spin(0.2);
+    CHECK(ok && !w.events.count, "burst: modifiers held too long: dropped, no late send");
+    w.held = YES; ok = Burst(h, 1, 1, 1); Spin(0.3); ok = ok && Burst(h, 5, 5, 5); Spin(0.25); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.events.count, "burst: first one ran out of time: the later one does not go alone");
+    w.onPost = ^(NSUInteger n) { if (n == 2) ww.held = YES; };
+    ok = Burst(h, 1, 2, 3); Spin(0.1);
+    ok = ok && [Struck(w) isEqual:@"123"]; w.held = NO; Spin(0.05);
+    CHECK(ok && [Struck(w) isEqual:@"123 125 126"], "burst: modifiers return inside it: the rest waits, then goes on in order");
+    [w.events removeAllObjects];
+    ok = Burst(h, 1, 2, 3); Spin(0.7); w.held = NO; Spin(0.1);
+    CHECK(ok && [Struck(w) isEqual:@"123"], "burst: modifiers return and stay: the rest is dropped, no late send");
+    w.onPost = nil; [w.events removeAllObjects];
+
+    // A long repeat: a packet every 30 ms, its modifiers up only for a moment, now and then a single key.
+    NSMutableArray<NSNumber *> *all = [NSMutableArray array];
+    int before = w.full;
+    double start = MKNow();
+    ok = YES;
+    for (int i = 0; i < 50; i++) {
+        int a = 1 + i % 6, b = 1 + (i / 2) % 6, c = 1 + (i / 3) % 6;
+        w.held = YES;
+        if (i % 5 == 4) { ok = ok && Pad(h, a); [all addObject:@(a)]; }
+        else { ok = ok && Burst(h, a, b, c); [all addObjectsFromArray:@[@(a), @(b), @(c)]]; }
+        Spin(0.02); w.held = NO; Spin(0.01);
+    }
+    double took = MKNow() - start;
+    Spin(0.05);
+    CHECK(ok && all.count == 130 && [Struck(w) isEqual:Codes(all)], "repeat: 130 keys from 50 packets, none lost, doubled or out of order");
+    printf("     %d full looks for 130 keys in %.1f s\n", w.full - before, took);
+    CHECK(w.full - before >= 2 && w.full - before <= took / 0.3 + 2, "repeat: a full look at the app every 0.3 s at most, not for every key");
+    [w.events removeAllObjects];
+
+    // When a full look is repeated.
+    void (^fresh)(void) = ^{ [h setValue:nil forKey:@"_padMark"]; ww.full = 0; };
+    fresh(); ok = Burst(h, 5, 5, 5) && w.full == 1; [h padTick]; ok = ok && w.full == 1 && Burst(h, 5, 5, 5) && w.full == 1; [h padTick];
+    ok = ok && w.full == 1 && w.events.count == 12;
+    [h setValue:@(MKNow() - 0.31) forKey:@"_padLooked"]; ok = ok && Pad(h, 5) && w.full == 2; [h padTick]; ok = ok && w.full == 2;
+    CHECK(ok, "full look: once for two bursts, again when it is old");
+    for (int x = 7; x <= 9; x++) { fresh(); ok = ok && Pad(h, x) && Pad(h, 1) && w.full == 1; [h padTick]; ok = ok && w.full == 2; }
+    CHECK(ok, "full look: again after return, esc and tab");
+    fresh(); ok = Pad(h, 1) && w.full == 1; [h padTick]; ok = ok && [h input:@"tap" x:720 y:988]; Spin(0.08); ok = ok && Pad(h, 1) && w.full == 2; [h padTick];
+    CHECK(ok, "full look: again after a click");
+    fresh(); w.vague = YES; ok = Burst(h, 5, 5, 5); [h padTick]; w.vague = NO;
+    CHECK(ok && w.full == 4, "full look: for every key while the mark cannot be read");
+    fresh(); w.onKeyable = ^{ ww.windows++; }; ok = Pad(h, 1); w.onKeyable = nil; [h padTick];
+    CHECK(ok && w.full == 2, "full look: again when something changed during the last one");
+    [w.events removeAllObjects];
+    fresh(); ok = Pad(h, 1); [h padTick]; w.windows++; ok = ok && Burst(h, 1, 1, 0) && w.full == 2; [h padTick];
+    CHECK(ok && [Struck(w) isEqual:@"123 123 123"], "full look: a harmless new window costs one more, keys still go out");
+    [w.events removeAllObjects];
+
+    // Trouble at once, while waiting and between the keys of a burst.
+    for (NSUInteger i = 0; i < Troubles().count; i++) {
+        ok = Pad(h, 1); [h padTick]; [w.events removeAllObjects]; // the last full look was good
+        Trouble(w, i, YES); ok = ok && !Burst(h, 5, 5, 5); Trouble(w, i, NO); Spin(0.05);
+        w.held = YES; ok = ok && Burst(h, 5, 5, 5); Trouble(w, i, YES); Spin(0.06); Trouble(w, i, NO); w.held = NO; Spin(0.05);
+        ok = ok && !w.events.count;
+        w.onPost = ^(NSUInteger n) { if (n == 2) Trouble(ww, i, YES); };
+        ok = ok && Burst(h, 5, 5, 5); [h padTick]; w.onPost = nil; Trouble(w, i, NO); Spin(0.1);
+        CHECK(ok && [Struck(w) isEqual:@"51"], ([NSString stringWithFormat:@"burst, %@: refused at once, dropped while waiting, rest dropped after the first key, no resume", Troubles()[i]].UTF8String));
+        [w.events removeAllObjects];
+    }
+    void (^dialog)(BOOL) = ^(BOOL on) { ww.dialog = on; ww.windows += on ? 1 : -1; };
+    ok = Pad(h, 1); [h padTick]; [w.events removeAllObjects];
+    dialog(YES); ok = ok && !Burst(h, 5, 5, 5); dialog(NO);
+    w.held = YES; ok = ok && Burst(h, 5, 5, 5); dialog(YES); Spin(0.06); dialog(NO); w.held = NO; Spin(0.05);
+    ok = ok && !w.events.count;
+    w.onPost = ^(NSUInteger n) { if (n == 2) dialog(YES); };
+    ok = ok && Burst(h, 5, 5, 5); [h padTick]; w.onPost = nil; dialog(NO); Spin(0.1);
+    CHECK(ok && [Struck(w) isEqual:@"51"], "burst, dialog of the app right after a good full look: the same");
+    [w.events removeAllObjects];
+
+    // Together with other actions.
+    w.held = YES; ok = Pad(h, 5) && ![h input:@"padBurst" x:X(5, 0, 5) y:1446]; w.held = NO; Spin(0.05);
+    w.held = YES; ok = ok && Burst(h, 5, 5, 5) && !Pad(h, 12); w.held = NO; Spin(0.05);
+    CHECK(ok && !w.events.count, "burst: a bad request drops what waits, both ways");
+    w.field = @"field";
+    w.held = YES; ok = Text(h, @"文") && !Burst(h, 5, 5, 5); w.held = NO; Spin(0.05);
+    w.held = YES; ok = ok && Burst(h, 5, 5, 5) && !Text(h, @"文"); w.held = NO; Spin(0.05);
+    CHECK(ok && !w.events.count, "burst and text together: neither is sent");
+    w.held = YES; ok = Burst(h, 5, 5, 5) && [h input:@"tap" x:720 y:988] && !Burst(h, 5, 5, 5); w.held = NO; Spin(0.1);
+    CHECK(ok && w.events.count == 2 && CGEventGetType((__bridge CGEventRef)w.events[0]) == kCGEventLeftMouseDown, "tap drops a waiting burst, burst refused while the button is held");
+    [w.events removeAllObjects];
+    ok = [h input:@"fastUp" x:720 y:988]; Spin(0.06);
+    ok = ok && Burst(h, 2, 2, 0);
+    NSUInteger n = w.events.count;
+    int64_t phase = CGEventGetIntegerValueField((__bridge CGEventRef)w.events.lastObject, kCGScrollWheelEventScrollPhase);
+    Spin(0.4);
+    [w.events removeObjectsInRange:NSMakeRange(0, n)];
+    CHECK(ok && n > 1 && phase == kCGScrollPhaseEnded && [Struck(w) isEqual:@"125 125"], "burst during a scroll: scroll ended first, then the keys");
+    [w.events removeAllObjects];
+    w.haasCode = 1;
+    w.held = YES; ok = Pad(h, 10) && !Burst(h, 5, 5, 5); w.held = NO; Spin(0.05);
+    w.held = YES; ok = ok && Burst(h, 5, 5, 5) && !Pad(h, 10) && h.lastHaasRefusal == 7; w.held = NO; Spin(0.05);
+    CHECK(ok && !w.events.count && !w.asked.count, "burst and a Haas toggle together: neither goes out");
+    w.held = YES; ok = Pad(h, 11) && Burst(h, 5, 5, 5); w.held = NO; Spin(0.05);
+    CHECK(ok && [w.asked isEqual:@[@YES]] && [Struck(w) isEqual:@"51 51 51"], "burst while a Haas cancel waits: both go out");
+    [w.events removeAllObjects];
+
+    // The end.
+    __weak MKHub *wh = h;
+    w.onPost = ^(NSUInteger k) { if (k == 2) [wh stop]; };
+    ok = Burst(h, 1, 1, 1); Spin(0.05);
+    CHECK(ok && [Struck(w) isEqual:@"123"] && !Burst(h, 1, 1, 1) && w.raises == raises, "burst: stop inside it: rest dropped, then refused");
+    w = [FakeWorld new]; h = Live(w);
+    w.held = YES; ok = Burst(h, 1, 1, 1); [h stop]; w.held = NO; Spin(0.05);
+    CHECK(ok && !w.events.count, "burst: stop drops a waiting one");
+    w = [FakeWorld new];
+    __weak MKHub *gone = nil;
+    @autoreleasepool { MKHub *temp = Quiet(w); gone = temp; w.held = YES; Burst(temp, 1, 1, 1); temp = nil; }
+    w.held = NO; Spin(0.05);
+    CHECK(!gone && !w.events.count, "burst: released hub: nothing kept, nothing sent");
+}
+
+// The real quick and full looks over the fake tree.
+static BOOL Marks(int node, NSString *key, id value) { // one change to a good tree must change the mark or make it unclear
+    TreeWorld *t = Tree();
+    id mark = [t keyMark];
+    gTree[@(900000 + node)][key] = value;
+    return mark && ![mark isEqual:[t keyMark]];
+}
+static NSDictionary *Window(int wid, int pid) { return @{ @"kCGWindowNumber": @(wid), @"kCGWindowOwnerPID": @(pid) }; }
+
+static void TestMark(void) {
+    TreeWorld *t = Tree();
+    id mark = [t keyMark];
+    BOOL ok = mark && [mark isEqual:[t keyMark]];
+    gAbove = @[Window(5, 1), Window(6, 2)]; ok = ok && [mark isEqual:[t keyMark]];
+    CHECK(ok, "mark: the same while nothing changes, windows of other apps do not matter");
+    gAbove = @[Window(5, 1), Window(78, 900000)]; id more = [t keyMark]; ok = more && ![more isEqual:mark];
+    gAbove = @[Window(5, 1), Window(79, 900000)]; ok = ok && [t keyMark] && ![[t keyMark] isEqual:more];
+    CHECK(ok, "mark: another window of the app above the target changes it");
+    CHECK(Marks(0, @"AXFocusedUIElement", Element(3)) && Marks(0, @"AXFocusedUIElement", nil) && Marks(2, @"AXSubrole", @"AXSearchField"), "mark: another focused element or kind changes it");
+    t = Tree(); gAbove = nil; ok = ![t keyMark];
+    t = Tree(); gSecure = YES; ok = ok && ![t keyMark]; gSecure = NO;
+    gOnCopy = ^(NSString *key) { gSecure = YES; }; ok = ok && ![t keyMark]; gOnCopy = nil; gSecure = NO;
+    for (NSArray *q in @[@[@0, @"AXFocusedUIElement", NSNull.null], @[@0, @"AXFocusedUIElement", @"x"], @[@2, @"AXSubrole", NSNull.null], @[@2, @"AXSubrole", @"AXSecureTextField"],
+                         @[@2, @"AXContainsProtectedContent", @YES], @[@2, @"AXContainsProtectedContent", NSNull.null], @[@2, @"AXContainsProtectedContent", @"x"]]) {
+        t = Tree();
+        gTree[@(900000 + [q[0] intValue])][q[1]] = q[2];
+        ok = ok && ![t keyMark];
+    }
+    CHECK(ok && ![[MKWorld new] keyMark], "mark: none with secure input, a password field, protected content, a failed query or no target");
+    t = Tree(); mark = [t keyMark]; gTree[@900002][@"AXContainsProtectedContent"] = @NO;
+    CHECK(mark && [mark isEqual:[t keyMark]], "mark: content reported as not protected is as good as nothing reported");
+    t = Tree(); [gTree[@900000] removeObjectForKey:@"AXFocusedUIElement"];
+    CHECK([t keyMark] && [[t keyMark] isEqual:[t keyMark]], "mark: also with no focused element reported, as in Rex");
+
+    // An app with many windows and parts, asked for real.
+    FakeWorld *w = [FakeWorld new];
+    MKHub *h = Quiet(w);
+    w.tree = Tree();
+    NSMutableArray *parts = [NSMutableArray array], *windows = [NSMutableArray arrayWithObject:Element(1)];
+    for (int i = 0; i < 200; i++) [parts addObject:Element(3)];
+    for (int i = 0; i < 50; i++) [windows addObject:Element(4)];
+    gTree[@900001][@"AXChildren"] = parts;
+    gTree[@900000][@"AXWindows"] = windows;
+    __block int asked = 0;
+    gOnCopy = ^(NSString *key) { asked++; };
+    ok = Burst(h, 5, 5, 5);
+    int first = asked; asked = 0;
+    [h padTick];
+    int three = asked; asked = 0;
+    ok = ok && Burst(h, 5, 5, 5); [h padTick];
+    printf("     questions to the app: %d for the full look, then %d for 3 keys, %d for the next burst\n", first, three, asked);
+    CHECK(ok && first > 300 && three <= 9 && asked <= 12 && w.events.count == 12, "mark: many windows and parts are asked about once, then three quick questions a key");
+    gOnCopy = nil; [w.events removeAllObjects];
+
+    // What the full look alone knows is found in time, whatever the last one said.
+    static NSString *const names[6] = { @"sheet", @"modal window", @"dialog", @"password field", @"secure input", @"protected content in the same field" };
+    for (int i = 0; i < 6; i++) {
+        [w.events removeAllObjects];
+        w.tree = Tree();
+        ok = Pad(h, 5); [h padTick]; ok = ok && w.events.count == 2;
+        w.onPost = ^(NSUInteger k) {
+            if (k != 4) return;
+            if (i == 0) gTree[@900003][@"AXRole"] = @"AXSheet";
+            if (i == 1) gTree[@900004][@"AXModal"] = @YES;
+            if (i == 2) gTree[@900004][@"AXSubrole"] = @"AXDialog";
+            if (i < 3) gAbove = [gAbove arrayByAddingObject:Window(90, 900000)];
+            if (i == 3) gTree[@900002][@"AXSubrole"] = @"AXSecureTextField";
+            if (i == 4) gSecure = YES;
+            if (i == 5) gTree[@900002][@"AXContainsProtectedContent"] = @YES;
+        };
+        ok = ok && Burst(h, 5, 5, 5); [h padTick]; w.onPost = nil;
+        ok = ok && w.events.count == 4 && !Burst(h, 5, 5, 5) && !Pad(h, 5); gSecure = NO; Spin(0.05);
+        CHECK(ok && [Struck(w) isEqual:@"51 51"], ([NSString stringWithFormat:@"real checks, %@ after the first key of a burst: rest dropped, next ones refused", names[i]].UTF8String));
+    }
+    w.tree = Tree(); [w.events removeAllObjects];
+    ok = Pad(h, 5); [h padTick]; gTree[@900004][@"AXModal"] = @YES; // no window came or went
+    [h setValue:@(MKNow() - 0.31) forKey:@"_padLooked"];
+    CHECK(ok && !Pad(h, 5) && w.events.count == 2, "real checks, a window turns modal without a trace: noticed once the full look is 0.3 s old");
+    [h stop];
+}
+
+// Something changes while the target is being asked, at each single question of a look. gOnCopy runs before the answer is
+// read, so the answers before that question are out of date and the later ones are not.
+static void TestLate(void) {
+    FakeWorld *w = [FakeWorld new];
+    MKHub *h = Quiet(w);
+    __block int asked = 0, at = 0;
+    __block double nap = 0;
+    __block void (^change)(void) = nil;
+    void (^watch)(NSString *) = ^(NSString *key) {
+        if (++asked != at) return;
+        if (nap > 0) [NSThread sleepForTimeInterval:nap];
+        if (change) change();
+    };
+    CGRect was = w.now;
+    void (^calm)(void) = ^{ // all is well again
+        [h cancelText];
+        gOnCopy = nil; gSlow = 0; w.onPost = nil; w.block = nil; w.held = NO; w.now = was;
+        w.tree = Tree(); w.tree.asksFocus = YES;
+        [w.events removeAllObjects];
+        [h setValue:nil forKey:@"_padMark"]; [h setValue:@0 forKey:@"_padSteered"];
+    };
+    // Stage 0: the quick look before the first key. 1: the same, when it has to be a full one. 2: the look when the burst comes in.
+    BOOL (^start)(int, int) = ^BOOL(int stage, int x) {
+        calm();
+        asked = 0;
+        if (stage == 2) gOnCopy = watch;
+        BOOL ok = Burst(h, x, x, x);
+        if (stage == 1) [h setValue:@(MKNow() - 0.31) forKey:@"_padLooked"];
+        if (stage < 2) { asked = 0; gOnCopy = watch; }
+        return ok;
+    };
+    static NSString *const names[8] = { @"locked", @"another app in front", @"window moved", @"secure input", @"another window of the app has the focus",
+                                        @"focus on a password field", @"the same field becomes protected", @"focus on another field" };
+    static NSString *const stages[3] = { @"quick look", @"full look", @"first look" };
+    for (int stage = 0; stage < 3; stage++) {
+        __block int questions = 0;
+        at = 0;
+        BOOL ok = start(stage, 5);
+        if (stage == 2) questions = asked;
+        else w.onPost = ^(NSUInteger n) { if (n == 1) questions = asked; };
+        [h padTick];
+        CHECK(ok && [Struck(w) isEqual:@"51 51 51"] && (stage ? questions > 12 : questions == 4), ([NSString stringWithFormat:@"late, %@: nothing changes, all keys go out (%d questions)", stages[stage], questions].UTF8String));
+        for (int i = 0; i < 8; i++) {
+            change = ^{
+                if (i == 0) w.block = @"lock";
+                if (i == 1) w.tree.fronted.processIdentifier = 5;
+                if (i == 2) w.now = CGRectOffset(was, 30, 0);
+                if (i == 3) gSecure = YES;
+                if (i == 4) gTree[@900000][@"AXFocusedWindow"] = Element(4);
+                if (i == 5) gTree[@900003][@"AXSubrole"] = @"AXSecureTextField";
+                if (i == 6) gTree[@900002][@"AXContainsProtectedContent"] = @YES;
+                if (i == 5 || i == 7) gTree[@900000][@"AXFocusedUIElement"] = Element(3);
+            };
+            nap = i < 4 ? 0 : 0.11; // what the target app itself has to tell can only be noticed by another look
+            ok = YES;
+            // Before the first answer about the field nobody knows that it was another one a moment ago.
+            for (at = stage == 2 && i == 7 ? 3 : 1; at <= questions; at++) {
+                BOOL taken = start(stage, 5);
+                ok = ok && (taken || stage == 2);
+                [h padTick]; Spin(0.02);
+                ok = ok && asked >= at && !w.events.count && ![h valueForKey:@"_keys"];
+            }
+            CHECK(ok, ([NSString stringWithFormat:@"late, %@, %@ during any one question: no key goes out", stages[stage], names[i]].UTF8String));
+        }
+    }
+
+    // Late answers alone lose no key.
+    change = nil; nap = 0.2;
+    BOOL ok = YES;
+    for (at = 1; at <= 4; at++) { ok = ok && start(0, 5); [h padTick]; ok = ok && !w.events.count; Spin(0.05); ok = ok && [Struck(w) isEqual:@"51 51 51"]; }
+    CHECK(ok, "late, one answer takes 0.2 s and nothing changed: asked again, then all keys go out in order");
+    at = 0; calm(); gSlow = 0.012; ok = Burst(h, 5, 5, 5); Spin(0.6);
+    CHECK(ok && [Struck(w) isEqual:@"51 51 51"], "late, every answer takes 12 ms: a burst still goes out whole");
+    calm(); gSlow = 0.03; ok = Pad(h, 5); Spin(0.6);
+    CHECK(ok && [Struck(w) isEqual:@"51"], "late, every answer takes 30 ms: a key still goes out, once");
+
+    // Focus moved by our own key, or not.
+    for (int k = 0; k < 2; k++) {
+        change = ^{ gTree[@900000][@"AXFocusedUIElement"] = Element(3); };
+        nap = 0.11; at = 0; ok = start(0, k ? 5 : 2);
+        w.onPost = ^(NSUInteger n) { if (n == 2) at = asked + 1; };
+        [h padTick]; Spin(0.1);
+        CHECK(ok && [Struck(w) isEqual:k ? @"51" : @"125 125 125"], k ? "late, focus moves after a backspace: rest dropped" : "late, an arrow moves the focus itself: the next arrows still go out");
+    }
+    change = nil;
+
+    // The time of each key.
+    nap = 0.6; at = 2; ok = start(0, 5); [h padTick]; Spin(0.05);
+    CHECK(ok && !w.events.count, "late, time runs out during a question: dropped");
+    nap = 1.6; at = 2; ok = !start(2, 5); Spin(0.05);
+    CHECK(ok && !w.events.count, "late, the first look takes longer than a key may live: refused");
+    nap = 1.2; at = 2; ok = start(2, 5); w.held = YES; Spin(0.4); w.held = NO; Spin(0.05);
+    CHECK(ok && !w.events.count, "late, the time of the first look counts: nothing goes out 1.5 s after the tap");
+
+    // Text: the lock comes while the field is being asked about.
+    __block int questions = 0;
+    at = 0; nap = 0;
+    BOOL (^text)(void) = ^BOOL { calm(); BOOL good = Text(h, @"文"); asked = 0; gOnCopy = watch; return good; };
+    ok = text(); w.onPost = ^(NSUInteger n) { if (n == 1) questions = asked; }; [h typeTick];
+    ok = ok && questions > 12 && [Typed(w) isEqual:@"文"];
+    for (int i = 0; i < 2; i++) {
+        change = ^{ if (i) w.tree.fronted.processIdentifier = 5; else w.block = @"lock"; };
+        for (at = 1; at <= questions; at++) { ok = ok && text(); [h typeTick]; ok = ok && !w.events.count && ![h valueForKey:@"_typing"]; }
+    }
+    CHECK(ok, "late, text: locked or another app in front during any one question: not typed");
+    calm(); gSecure = NO;
+    [h stop];
 }
 
 // ---- Haas requests
@@ -946,6 +1329,9 @@ int main(void) {
         CHECK(gPosts == 1 && gPostPid == 900000, "post: only to the target process (stub)");
         TestKeyable();
         TestPad();
+        TestBurst();
+        TestMark();
+        TestLate();
         TestHaas();
         TestTrouble();
         TestHandover();

@@ -1,8 +1,10 @@
-// Link: decodes KVM shortcut packets (control+option+shift + Q and 16 letters, and optionally C for smooth scroll).
+// Link: decodes KVM shortcut packets (control+option+shift + Q and 16 letters, and optionally C for smooth scroll
+// and pad bursts).
 // Uses explicit Carbon hot keys only while started. No event tap, no key monitor, no logging.
 // Main thread only. After start, actions flow once setRole: is given 1..3.
 // A verified text transfer arrives as one action, "text:" + the text, with x = y = 0.
 // A pad key arrives as "padKey" with the key number in x and the fixed 1446 in y.
+// One to three quick pad keys may share a C packet. They arrive as one "padBurst", x = a<<8 | b<<4 | c, y = 1446.
 #import "LinkInternal.h"
 #import "../Compose/Text.h"
 
@@ -18,8 +20,9 @@ static const OSType kSignature = 'MKLK';
 static const NSTimeInterval kMaxElapsed = 1.7 + 1e-6; // exactly 1700 ms still counts
 static const NSTimeInterval kMaxFlowElapsed = 0.35 + 1e-6;
 enum { kNibbles = 8, kFlowNibbles = 4, kGrid = 16, kMaxX = 1439, kMaxY = 1975, kMaxField = 4095 };
-enum { kOpSwitch = 6, kOpStop = 9, kOpTextBegin = 10, kOpTextFinish = 12, kOpPad = 13, kOpFlow = 16 };
+enum { kOpSwitch = 6, kOpStop = 9, kOpTextBegin = 10, kOpTextFinish = 12, kOpPad = 13, kOpFlow = 16, kOpBurst = 32 };
 enum { kMaxPad = 11, kPadGuard = 0x5A6 }; // the fixed y also catches what the check misses: yLo and the check swapped
+enum { kBurstFlag = 8, kMaxBurst = 6 };   // added to role and to b on the wire. Only arrows, Backspace and ForwardDelete
 
 NSString *MKLinkActionName(int op) {
     static NSString *const names[] = {
@@ -27,6 +30,7 @@ NSString *MKLinkActionName(int op) {
     };
     if (op >= kOpFlow && op < kOpFlow + 16) return [NSString stringWithFormat:@"flow%d", op - kOpFlow];
     if (op == kOpPad) return @"padKey";
+    if (op == kOpBurst) return @"padBurst";
     return op >= 0 && op <= kOpStop ? names[op] : nil;
 }
 
@@ -62,13 +66,27 @@ NSString *MKLinkEncode(int op, int role, int x, int y) {
 static int GridCell(double value, int size) { return (int)fmin(kGrid - 1, fmax(0, floor(value * kGrid / size))); }
 static int CellCenter(int cell, int size) { return (2 * cell + 1) * size / (2 * kGrid); }
 
-NSString *MKLinkEncodeFlow(int role, double u, double v, int step) {
-    if (role < 1 || role > 3 || step < 0 || step > 15) return nil;
-    int n[kFlowNibbles] = { role, GridCell(u, kMaxX + 1), GridCell(v, kMaxY + 1), step };
+static NSString *ShortPacket(const int *n) {
     char s[kFlowNibbles + 3] = { 'C' };
     for (int i = 0; i < kFlowNibbles; i++) s[i + 1] = kLetters[n[i]];
     s[kFlowNibbles + 1] = kLetters[Check(n, kFlowNibbles)];
     return @(s);
+}
+
+NSString *MKLinkEncodeFlow(int role, double u, double v, int step) {
+    if (role < 1 || role > 3 || step < 0 || step > 15) return nil;
+    return ShortPacket((int[]){ role, GridCell(u, kMaxX + 1), GridCell(v, kMaxY + 1), step });
+}
+
+// b and c may be 0 = no key, but only at the end: no key follows a missing one.
+static BOOL ValidBurst(int role, int a, int b, int c) {
+    return role >= 1 && role <= 3 && a >= 1 && a <= kMaxBurst && b >= 0 && b <= kMaxBurst
+        && c >= 0 && c <= kMaxBurst && (b || !c);
+}
+
+NSString *MKLinkEncodeBurst(int role, int a, int b, int c) {
+    if (!ValidBurst(role, a, b, c)) return nil;
+    return ShortPacket((int[]){ kBurstFlag + role, a, kBurstFlag + b, c });
 }
 
 @implementation MKLinkParser {
@@ -116,8 +134,12 @@ NSString *MKLinkEncodeFlow(int role, double u, double v, int step) {
     const int *d = _digits;
     if (d[_nibbles] != Check(d, _nibbles)) return NO;
     MKLinkPacket p;
-    if (_prefix == MKLinkFlowPrefix) {
-        p = (MKLinkPacket){ kOpFlow + d[3], d[0], CellCenter(d[1], kMaxX + 1), CellCenter(d[2], kMaxY + 1), _start };
+    if (_prefix == MKLinkFlowPrefix && d[0] >= kBurstFlag) { // never a scroll, whatever else is wrong with it
+        int role = d[0] - kBurstFlag, a = d[1], b = d[2] - kBurstFlag, c = d[3];
+        if (!ValidBurst(role, a, b, c)) return NO;
+        p = (MKLinkPacket){ kOpBurst, role, a << 8 | b << 4 | c, kPadGuard, _start };
+    } else if (_prefix == MKLinkFlowPrefix) {
+        p =(MKLinkPacket){ kOpFlow + d[3], d[0], CellCenter(d[1], kMaxX + 1), CellCenter(d[2], kMaxY + 1), _start };
         if (p.role < 1 || p.role > 3) return NO;
     } else {
         p = (MKLinkPacket){ d[0], d[1], d[2] << 8 | d[3] << 4 | d[4], d[5] << 8 | d[6] << 4 | d[7], _start };
@@ -258,7 +280,7 @@ static OSStatus OnHotKey(EventHandlerCallRef next, EventRef event, void *context
 - (void)key:(int)key down:(BOOL)down time:(NSTimeInterval)t {
     if (!down) { [_parser release:key]; [_flow release:key]; return; }
     _downCount++;
-    if (key == MKLinkFlowPrefix) [_text reset]; // a scroll ends a partial text, even if its packet never completes
+    if (key == MKLinkFlowPrefix) [_text reset]; // a C packet ends a partial text, even if it never completes
     MKLinkPacket p = { 0 };
     NSTimeInterval now = _ops.now();
     // Both see every key. At most one is inside a packet, because each prefix ends the other's.

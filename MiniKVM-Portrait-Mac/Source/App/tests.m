@@ -123,7 +123,7 @@ static void geometry(NSString *dir) {
     VPCompose(s, z, 0, 0, 7, YES, 0); // 帯なしなら対応表示も出さない
     size_t bad = 0; for (int v = 0; v < VPH; v++) for (int u = 0; u < VPW; u++) bad += z[(size_t)u * VOW + 2267 - v] != (s[(size_t)v * VPW + u] | 0xFF000000);
     OK(bad == 0);
-    const uint32_t V[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFF0000}; // 0.4.3 の目印
+    const uint32_t V[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFFFFFF}; // 0.4.4 の目印
     bad = 0; for (int y = 0; y < VOH; y++) for (int x = 0; x < VOW; x++) { // 余白は目印以外すべて同じ暗色。帯なしの時、右にあるのは版の目印と、まだ黒い Haas の応答だけ
         if (x >= 292 && x < 2268) continue;
         uint32_t e = x >= 96 && x < 160 && y >= 512 && y < 896 ? L[(y - 512) / 48] : x >= 2352 && x < 2416 && y >= 1056 && y < 1200 ? V[(y - 1056) / 48] : x >= 2352 && x < 2416 && y >= 1248 && y < 1344 ? 0xFF101010 : 0xFF0B0D10; bad += z[(size_t)y * VOW + x] != e; }
@@ -326,7 +326,7 @@ static void status(NSString *dir) { // 左余白と操作パネルの受信状�
     c = Ready(); [c preview:nil]; OK(!c.statusLabel && c.receiver.hidden); [c stop:nil];
 }
 // 版の目印: 3 枚のすべての画素と周囲、向き、画面に出した時の重なりを、合成の定数を使わずに確かめる
-static const uint32_t kMarkWant[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFF0000}; // 0.4.3。3枚目は 0.4.2 が青 (0xFF0000FF)、0.4.1 が緑 (0xFF00FF00)
+static const uint32_t kMarkWant[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFFFFFF}; // 0.4.4。3枚目は 0.4.3 が赤 (0xFFFF0000)、0.4.2 が青 (0xFF0000FF)、0.4.1 が緑 (0xFF00FF00)
 static BOOL MarkedAs(CGImageRef i, uint32_t flip, uint32_t result, uint32_t input) { // 版の目印と、その下の Haas の応答 (反転 / 結果)、音声入力の使用状況
     if (!i || CGImageGetWidth(i) != 2560 || CGImageGetHeight(i) != 1440) return NO;
     CFDataRef d = CGDataProviderCopyData(CGImageGetDataProvider(i)); const uint32_t *p = (const uint32_t *)CFDataGetBytePtr(d); size_t rb = CGImageGetBytesPerRow(i) / 4, bad = 0;
@@ -356,7 +356,7 @@ static void marker(NSString *dir) {
     for (int i = 0; i < 3; i++) for (int e = 0; e < 5; e++) OK(at(2352 + (const int[]){2, 61, 2, 61, 32}[e], 1056 + i * 48 + (const int[]){2, 2, 45, 45, 24}[e], kMarkWant[i]));
     OK(at(2384, 1272, 0xFF101010) && at(2384, 1320, 0xFF101010) && at(2384, 1368, 0xFF101010) && at(2384, 1224, 0xFF0B0D10) && at(2384, 1398, 0xFF0B0D10)); // まだ黒い Haas の応答と、不明の使用状況
     OK(at(2348, 1130, 0xFF0B0D10) && at(2420, 1130, 0xFF0B0D10) && at(2384, 1050, 0xFF0B0D10) && at(2384, 1206, 0xFF0B0D10) && at(128, 536, 0xFF00FFFF) && at(2384, 536, 0xFFFF00FF)); // 以前の目印と帯も元の位置
-    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"output-043.png"] atomically:YES]);
+    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"output-044.png"] atomically:YES]);
     gKeys(@"web", 0, 0); Wait(1, ^BOOL { return c.session.role == 2; }); Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); OK(Px(Shown(c), 2360, 520) == 0xFF0B0D10 && Marked(Shown(c))); // 切替中
     Arm(c); c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); OK(Px(Shown(c), 2360, 520) == 0xFF0B0D10 && Marked(Shown(c))); // 表示のみ
     [c stop:nil]; c = Ready(); [c preview:nil]; gFrame(gGood, @""); OK(Shown(c) == gGood); [c stop:nil]; // Mac内の確認には何も描き足さない
@@ -386,7 +386,7 @@ static void haas(NSString *dir) { // iPadのキーの受け渡しと、Haas の�
         [gLog removeAllObjects]; gKeys(@"padKey", x, 1446); OK([Log() isEqual:([NSString stringWithFormat:@"padKey %d,1446", x])] && same()); // 結果が来るまでは変えない
         gReply(code); OK(turned(color[code]) && [c.session.message containsString:say[(NSUInteger)code]] && c.session.state == MKLive && c.session.armed); gReply(code); gReply(1); OK(same() && gLog.count == 1);
         OK(Px(Shown(c), 2360, 520) == 0xFFFF00FF && Px(Shown(c), 2360, 620) == 0xFFFF0000 && Px(Shown(c), 2360, 810) == 0xFFFFFF00); // 帯と対応表示はそのまま
-        if (k == 0) PNG(Shown(c), dir, @"haas-043.png");
+        if (k == 0) PNG(Shown(c), dir, @"haas-044.png");
     }
     gKeys(@"tap", 1, 1); OK([c.session.message containsString:@"iPadから操作できます"]);
     for (NSNumber *n in @[@0, @8, @16, @-1]) { gKeys(@"padKey", 10, 1446); gReply(n.intValue); gReply(1); OK(same()); } // 知らない値は出さない
@@ -434,30 +434,74 @@ static void haas(NSString *dir) { // iPadのキーの受け渡しと、Haas の�
     // 操作パネルの説明
     c = Ready(); [c refresh]; [c.panel.contentView layoutSubtreeIfNeeded]; NSTextField *h = c.keysHelp; OK(h.superview && !h.hidden && [h.stringValue containsString:@"Backspace"] && [h.stringValue containsString:@"Haasの録音の切替と取消"] && Fits(h));
 }
+static void burst(void) { // 矢印と削除の連打 (padBurst)。検証、順序、受付の条件、Haas の応答との区別
+    // 仕様を直接並べた正しい値: 1打 6、2打 36、3打 216。これ以外の x と y はすべて断る
+    NSMutableArray<NSNumber *> *good = [NSMutableArray new];
+    for (int a = 1; a <= 6; a++) { [good addObject:@(a * 256)]; for (int b = 1; b <= 6; b++) { [good addObject:@(a * 256 + b * 16)]; for (int d = 1; d <= 6; d++) [good addObject:@(a * 256 + b * 16 + d)]; } }
+    NSSet *all = [NSSet setWithArray:good]; OK(all.count == 258 && [all containsObject:@1365]); // Backspace 3連打は 0x555
+    int wrong = 0; for (int x = -70000; x <= 70000; x++) wrong += MKBurstAction(@"padBurst", x, 1446) != [all containsObject:@(x)]; OK(!wrong);
+    wrong = 0; for (NSNumber *x in good) for (NSNumber *y in @[@-1, @0, @1, @990, @1445, @1447, @1975, @5542, @(1446 + 65536), @INT_MIN, @INT_MAX]) wrong += MKBurstAction(@"padBurst", x.intValue, y.intValue); OK(!wrong);
+    OK(!MKBurstAction(@"padBurst", INT_MIN, 1446) && !MKBurstAction(@"padBurst", INT_MAX, 1446) && !MKBurstAction(nil, 1365, 1446) && !MKBurstAction(@"padKey", 1365, 1446) && !MKPadAction(@"padBurst", 5, 1446) && !MKPointAction(@"padBurst"));
+
+    const uint32_t B = 0xFF101010, W = 0xFFFFFFFF; MKController *c = Ready(); c.session.haasHold = 0.04;
+    BOOL (^shows)(uint32_t, uint32_t) = ^BOOL(uint32_t flip, uint32_t result) { Wait(1, ^BOOL { return MarkedWith(Shown(c), flip, result); }); Spin(0.1); return MarkedWith(Shown(c), flip, result); };
+    void (^control)(BOOL) = ^(BOOL on) { c.controlBox.state = on ? NSControlStateValueOn : NSControlStateValueOff; [c toggleControl:nil]; };
+    void (^gone)(void) = ^{ Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); };
+    // 受け付ける前: 映像が無い、映像だけ、帯だけ。後からまとめて届くことも無い
+    [c go:nil]; gKeys(@"padBurst", 0x555, 1446); gFrame(gGood, @""); gKeys(@"padBurst", 0x555, 1446); Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFFFF00FF; }); Spin(0.05); OK(!c.session.armed); gKeys(@"padBurst", 0x555, 1446);
+    OK([Log() isEqual:@"link+ hub+"]); [c.session heartbeat]; Wait(2, ^BOOL { return c.session.armed; }); OK(c.session.armed && [Log() isEqual:@"link+ hub+"]);
+    // 1つの操作のまま、その場で、順に、1回ずつ。単発の padKey と混ぜても入れ替わらず、画面の更新も起こさない
+    [gLog removeAllObjects]; NSMutableArray *want = [NSMutableArray new]; __block int redraws = 0; void (^change)(void) = c.session.onChange; c.session.onChange = ^{ redraws++; change(); };
+    for (NSNumber *x in good) { gKeys(@"padBurst", x.intValue, 1446); [want addObject:[NSString stringWithFormat:@"padBurst %@,1446", x]]; int k = x.intValue % 6 + 1; gKeys(@"padKey", k, 1446); [want addObject:[NSString stringWithFormat:@"padKey %d,1446", k]]; }
+    for (int i = 0; i < 300; i++) { gKeys(@"padBurst", 0x555, 1446); [want addObject:@"padBurst 1365,1446"]; } // 同じ連打が続いても捨てない
+    OK([gLog isEqual:want] && !redraws); Spin(0.05); [c.session heartbeat]; [c.session second:CACurrentMediaTime()]; OK([gLog isEqual:want]); c.session.onChange = change; // 溜めず、繰り返さない
+    // 正しくない値は Hub へ渡さない: 桁に +8 が残る、穴、1〜6 以外、余分な桁、padKey の番号、Enter / Esc / Tab / Haas を含む束
+    [gLog removeAllObjects];
+    for (NSNumber *x in @[@-1, @0, @1, @5, @10, @11, @0x055, @0x005, @0x501, @0x506, @0x5D5, @0xD55, @0x5DD, @0x558, @0x700, @0x755, @0x575, @0x557, @0x570, @0x800, @0x900, @0xA00, @0xB00, @0x5A0, @0x55A, @0xFFF, @0x1555, @0x5555, @0x10555, @(0x555 - 65536)]) gKeys(@"padBurst", x.intValue, 1446);
+    for (NSNumber *y in @[@-1, @0, @1445, @1447, @1976]) gKeys(@"padBurst", 0x555, y.intValue);
+    for (NSString *a in @[@"padburst", @"PadBurst", @"padBurst ", @" padBurst", @"padBurst\n", @"padBurst5", @"padBursts", @"burst", @"padKey"]) gKeys(a, 0x555, 1446);
+    OK(!gLog.count && c.session.state == MKLive && c.session.armed); gKeys(@"tap", 0x555, 1446); OK([Log() isEqual:@"tap 1365,1446"]); // 同じ座標でも、普通の操作は位置のまま
+    // Haas とは無関係: 受理されても結果を待たず、断られても応答を出さず、理由も読まない
+    gHasWhy = YES; gWhy = 7; gKeys(@"padBurst", 0x555, 1446); gReply(1); OK(shows(B, B));
+    gInputOK = NO; [gLog removeAllObjects]; for (NSNumber *x in @[@0x100, @0x555, @0x666, @0x5A0]) gKeys(@"padBurst", x.intValue, 1446); OK([Log() isEqual:@"padBurst 256,1446 padBurst 1365,1446 padBurst 1638,1446"] && !gWhyReads);
+    OK([c.session.message containsString:@"キーを送れませんでした"] && c.session.state == MKLive && c.session.armed && shows(B, B)); gInputOK = YES; gKeys(@"padBurst", 0x500, 1446); OK([c.session.message containsString:@"iPadから操作できます"]);
+    // Haas の結果を待つ間に連打しても、結果は Haas の1回だけに付く。Haas が断られた理由も取り違えない
+    gKeys(@"padKey", 10, 1446); gKeys(@"padBurst", 0x555, 1446); gInputOK = NO; gKeys(@"padBurst", 0x660, 1446); gInputOK = YES; OK(shows(B, B)); gReply(1); OK(shows(W, 0xFF00FF00)); gReply(2); gReply(2); OK(shows(W, 0xFF00FF00) && !gWhyReads);
+    gInputOK = NO; gKeys(@"padBurst", 0x555, 1446); gKeys(@"padKey", 11, 1446); gKeys(@"padBurst", 0x555, 1446); gInputOK = YES; OK(gWhyReads == 1 && shows(B, 0xFFFFFFFF)); gHasWhy = NO;
+    // 切替中は捨て、前の受付のつもりの連打を新しい窓へ後から流さない
+    gKeys(@"web", 0, 0); Wait(1, ^BOOL { return c.session.role == 2; }); [gLog removeAllObjects]; gKeys(@"padBurst", 0x555, 1446); gFrame(gGood, @""); gKeys(@"padBurst", 0x555, 1446); gone(); OK(!gLog.count && !c.session.armed);
+    Arm(c); Spin(0.05); OK(c.session.armed && !gLog.count); gKeys(@"padBurst", 0x340, 1446); OK([Log() isEqual:@"padBurst 832,1446"]);
+    // 受付を止めた後と、前の受付からの遅れた連打。再開しても確かめ直すまでは渡さない
+    void (^old)(NSString *, int, int) = gKeys; control(NO); [gLog removeAllObjects]; old(@"padBurst", 0x555, 1446); gone(); control(YES); OK([Log() isEqual:@"link+"]); [gLog removeAllObjects]; old(@"padBurst", 0x555, 1446); gKeys(@"padBurst", 0x555, 1446); OK(!gLog.count && !c.session.armed);
+    Arm(c); old(@"padBurst", 0x555, 1446); OK(!gLog.count); gKeys(@"padBurst", 0x555, 1446); OK([Log() isEqual:@"padBurst 1365,1446"]);
+    // 停止、窓が閉じた、ロックの後は渡さない
+    [c stop:nil]; [gLog removeAllObjects]; gKeys(@"padBurst", 0x555, 1446); Spin(0.03); OK(!gLog.count && c.session.state == MKIdle);
+    for (int k = 0; k < 2; k++) { MKController *d = Ready(); [d go:nil]; Arm(d); if (k) gHubError(@"窓が閉じました。"); else { gEnvMsg = @"画面がロックされています。"; [d.session second:CACurrentMediaTime()]; } [gLog removeAllObjects]; gKeys(@"padBurst", 0x555, 1446); Spin(0.03); OK(!gLog.count && d.session.state == MKIdle); }
+}
 static double Widest(NSTextField *l) { // 折り返さない時の最も長い行の幅
     double w = 0; for (NSString *s in [l.stringValue componentsSeparatedByString:@"\n"]) w = MAX(w, ceil([s sizeWithAttributes:@{NSFontAttributeName: l.font}].width)); return w;
 }
 static void version(NSString *dir) { // 版の表示、残り時間、4時間の案内
     NSString *src = [@__FILE__ stringByDeletingLastPathComponent]; NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:[src stringByAppendingPathComponent:@"Info.plist"]];
-    OK([kVersion isEqual:@"0.4.3"] && [p[@"CFBundleShortVersionString"] isEqual:kVersion] && [p[@"CFBundleVersion"] isEqual:@"8"] && [p[@"CFBundleIdentifier"] isEqual:@"local.minikvm.portrait"]);
+    OK([kVersion isEqual:@"0.4.4"] && [p[@"CFBundleShortVersionString"] isEqual:kVersion] && [p[@"CFBundleVersion"] isEqual:@"9"] && [p[@"CFBundleIdentifier"] isEqual:@"local.minikvm.portrait"]);
     const double t[9] = {14400, 14399.2, 14399, 3600, 3599.5, 3599, 59, 0, -5}; NSArray *w = @[@"4:00:00", @"4:00:00", @"3:59:59", @"1:00:00", @"1:00:00", @"0:59:59", @"0:00:59", @"0:00:00", @"0:00:00"];
     for (int i = 0; i < 9; i++) OK([MKClock(t[i]) isEqual:w[i]]);
     OK([MKSpan(14400) isEqual:@"4時間"] && [MKSpan(1800) isEqual:@"30分"] && [MKSpan(5400) isEqual:@"90分"]);
-    MKController *c = Ready(); OK(c.session.limit == 14400 && [c.panel.title isEqual:@"MiniKVM Portrait v0.4.3"]);
+    MKController *c = Ready(); OK(c.session.limit == 14400 && [c.panel.title isEqual:@"MiniKVM Portrait v0.4.4"]);
     BOOL told = NO; for (NSView *v in c.panel.contentView.subviews) if ([v isKindOfClass:NSTextField.class]) { NSString *s = ((NSTextField *)v).stringValue; told |= [s containsString:@"4時間で自動停止します"]; OK(![s containsString:@"30分"]); } OK(told);
     // 題名は、閉じるなどのボタンを除いた幅に収まる
     double tw = [c.panel.title sizeWithAttributes:@{NSFontAttributeName: [NSFont titleBarFontOfSize:0]}].width; OK(tw < kPanelW - 2 * NSMaxX([c.panel standardWindowButton:NSWindowZoomButton].frame));
     NSString *(^texts)(void) = ^{ NSMutableArray *a = [NSMutableArray new]; for (NSView *v in c.panel.contentView.subviews) if ([v isKindOfClass:NSTextField.class]) [a addObject:((NSTextField *)v).stringValue]; return [a componentsJoinedByString:@"\n"]; };
-    NSTextField *l; BOOL (^room)(void) = ^BOOL { [c refresh]; NSTextField *x = c.leftLabel; return Fits(x) && Widest(x) <= NSWidth(x.frame) - 4 && [x.stringValue hasPrefix:@"MiniKVM Portrait v0.4.3\n"]; };
+    NSTextField *l; BOOL (^room)(void) = ^BOOL { [c refresh]; NSTextField *x = c.leftLabel; return Fits(x) && Widest(x) <= NSWidth(x.frame) - 4 && [x.stringValue hasPrefix:@"MiniKVM Portrait v0.4.4\n"]; };
     [c go:nil]; l = c.leftLabel; OK(room() && [l.stringValue containsString:@"\n残り 4:00:00\n"] && [l.stringValue hasSuffix:@"操作の準備中"]);
     for (int r = 1; r <= 3; r++) { // どの役割・状態でも余白の枠と操作パネルに収まる
         if (r > 1) { gKeys(r == 2 ? @"web" : @"claude", 0, 0); Wait(1, ^BOOL { return c.session.role == r; }); OK(room()); Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); } // 前の役割の帯が消えてから確かめ直す
-        Arm(c); gFrame(gGood, @"縮小 元画素2880×3952"); OK(c.session.role == r && room() && [l.stringValue hasSuffix:@"iPadから操作できます"]); PanelPNG(c, dir, @"panel-043.png", NSAppearanceNameAqua);
+        Arm(c); gFrame(gGood, @"縮小 元画素2880×3952"); OK(c.session.role == r && room() && [l.stringValue hasSuffix:@"iPadから操作できます"]); PanelPNG(c, dir, @"panel-044.png", NSAppearanceNameAqua);
     }
     [c.session second:CACurrentMediaTime() + 3661]; OK([l.stringValue containsString:@"\n残り 2:58:"] && room() && [texts() containsString:@"残り 2:58:"]);
     [c.session second:CACurrentMediaTime() + 14390]; OK([l.stringValue containsString:@"\n残り 0:00:"] && room());
     [c.session second:CACurrentMediaTime()]; NSView *v = c.output.contentView; NSRect m = NSMakeRect(0, 0, VOX, 560); NSBitmapImageRep *b = [v bitmapImageRepForCachingDisplayInRect:m]; [v cacheDisplayInRect:m toBitmapImageRep:b];
-    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"margin-043.png"] atomically:YES]);
+    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"margin-044.png"] atomically:YES]);
     c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; OK(room() && [l.stringValue hasSuffix:@"表示のみ"]); [c stop:nil];
 }
 static void suspends(void) { // 休止・消灯・ユーザ切替・終了の実際の通知で、受付を解き、窓を戻し、出力を閉じる。通知はこのプロセスの中だけに流す
@@ -555,7 +599,7 @@ int main(int n, char **v) {
         gHeadless = YES; [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         gScreens = TScreens; gFacts = TFacts; gEnv = TEnv; gSupport = TSupport; gLab = TLab; gSC = TSC; gAX = TAX; gAskSC = TAskSC; gAskAX = TAskAX; gRaise = TRaise; gInput = TInput;
         NSString *dir = n > 1 ? @(v[1]) : @"."; gGood = Img(VPW, VPH);
-        geometry(dir); screens(); choices(); defaults(); flow(); live(dir); failures(); virtualDisplay(); status(dir); marker(dir); haas(dir); version(dir); suspends(); comeback(); panel(dir);
+        geometry(dir); screens(); choices(); defaults(); flow(); live(dir); failures(); virtualDisplay(); status(dir); marker(dir); haas(dir); burst(); version(dir); suspends(); comeback(); panel(dir);
         for (NSWindow *w in NSApp.windows) OK(!w.visible);
         printf("%s 成功 %d 失敗 %d\n", gFail ? "NG" : "OK", gPass, gFail);
     }

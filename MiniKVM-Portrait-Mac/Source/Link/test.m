@@ -403,7 +403,7 @@ static void TestText(void) {
     printf("Text: %ld damaged transfers\n", damaged);
 
     // Anything else in the middle ends the transfer, even when it is itself refused.
-    for (NSUInteger at = 1; at < f.count; at++) for (int what = 0; what < 21; what++) {
+    for (NSUInteger at = 1; at < f.count; at++) for (int what = 0; what < 25; what++) {
         [link setRole:1];
         CHECK(Deliver([f subarrayWithRange:NSMakeRange(0, at)], 0.02).length == 0);
         NSString *want = @"";
@@ -421,7 +421,11 @@ static void TestText(void) {
         else if (what == 17) { Type(MKLinkEncodeFlow(1, 0, 0, 0)); want = @"flow0 45 61"; }
         else if (what == 18) Type(MKLinkEncodeFlow(2, 0, 0, 0));
         else if (what == 19) { Type(MKLinkEncode(13, 1, 7, 1446)); want = @"padKey 7 1446"; }
-        else Type(MKLinkEncode(13, 2, 7, 1446));
+        else if (what == 20) Type(MKLinkEncode(13, 2, 7, 1446));
+        else if (what == 21) { Type(@"CNGVGZ"); want = @"padBurst 1365 1446"; }
+        else if (what == 22) Type(@"COGVGF"); // for another role
+        else if (what == 23) Type(@"CNGMGG"); // a hole
+        else Type(@"CNGV"); // a burst that never completes
         got = Deliver([f subarrayWithRange:NSMakeRange(at, f.count - at)], 0.02);
         CHECK([got isEqual:want], @"interruption %d at %lu gave %@", what, at, got);
     }
@@ -670,14 +674,30 @@ static int FeedFlow(MKLinkParser *legacy, MKLinkParser *flow, const int *keys, M
     }
     return hits;
 }
+// The four digits every legal burst can have, listed as one, two or three keys in a row, for the exact set.
+static BOOL sBurst[16][16][16][16];
+static void ListBursts(void) {
+    for (int role = 1; role <= 3; role++) for (int a = 1; a <= 6; a++) {
+        sBurst[8 + role][a][8][0] = YES;
+        for (int b = 1; b <= 6; b++) {
+            sBurst[8 + role][a][8 + b][0] = YES;
+            for (int c = 1; c <= 6; c++) sBurst[8 + role][a][8 + b][c] = YES;
+        }
+    }
+}
 static void TestFlowPackets(void) {
     MKLinkParser *legacy = [MKLinkParser new], *flow = [[MKLinkParser alloc] initWithPrefix:MKLinkFlowPrefix];
-    long packets = 0, changes = 0, swaps = 0;
+    long packets = 0, changes = 0, swaps = 0, bursts = 0;
     for (int role = 0; role <= 15; role++) for (int gx = 0; gx < 16; gx++) for (int gy = 0; gy < 16; gy++) for (int step = 0; step < 16; step++) {
         int longer[8] = { 0, 0, 0, 0, role, gx, gy, step }; // leading zeros add nothing to the check
         int keys[6] = { MKLinkFlowPrefix, role, gx, gy, step, ReferenceCheck(longer) };
         MKLinkPacket p = { -1, -1, -1, -1, 0 };
-        if (role < 1 || role > 3) { CHECK(FeedFlow(legacy, flow, keys, &p) == 0, @"role %d", role); continue; }
+        if (role < 1 || role > 3) { // never a scroll: a burst when it is one of the listed ones, else nothing
+            BOOL want = sBurst[role][gx][gy][step];
+            CHECK(FeedFlow(legacy, flow, keys, &p) == want && p.op == (want ? 32 : -1), @"%d %d %d %d", role, gx, gy, step);
+            bursts += want;
+            continue;
+        }
         int x = (int)floor((gx + 0.5) * 1440 / 16), y = (int)floor((gy + 0.5) * 1976 / 16);
         CHECK(FeedFlow(legacy, flow, keys, &p) == 1 && p.op == 16 + step && p.role == role && p.x == x && p.y == y, @"%d %d %d %d", role, gx, gy, step);
         NSString *sent = MKLinkEncodeFlow(role, x, y, step); // the center of a cell is in that cell
@@ -698,8 +718,196 @@ static void TestFlowPackets(void) {
         swaps += keys[4] != keys[5];
     }
     printf("Flow: %ld packets, %ld changed copies, known limit: %ld swaps of step and check accepted\n", packets, changes, swaps);
+    CHECK(packets == 3 * 4096 && bursts == 774, @"%ld %ld", packets, bursts);
     CHECK([MKLinkEncodeFlow(1, -5, 1e9, 0) isEqual:MKLinkEncodeFlow(1, 0, 1975, 0)], @"clamped");
     CHECK(!MKLinkEncodeFlow(0, 0, 0, 0) && !MKLinkEncodeFlow(4, 0, 0, 0) && !MKLinkEncodeFlow(1, 0, 0, -1) && !MKLinkEncodeFlow(1, 0, 0, 16));
+    CHECK(!MKLinkEncodeFlow(9, 0, 0, 0) && !MKLinkEncodeFlow(10, 0, 0, 0) && !MKLinkEncodeFlow(11, 0, 0, 0));
+}
+
+// Burst packets: C, 8+role, a, 8+b, c, check. Every legal one, and every way to damage one key of it.
+static void TestBurstPackets(NSString *path) {
+    MKLinkParser *legacy = [MKLinkParser new], *flow = [[MKLinkParser alloc] initWithPrefix:MKLinkFlowPrefix];
+    long packets = 0, changes = 0, swaps = 0;
+    uint32_t hash = 0x811c9dc5;
+    for (int role = 1; role <= 3; role++) for (int a = 1; a <= 6; a++) for (int b = 0; b <= 6; b++) for (int c = 0; c <= 6; c++) {
+        if (!sBurst[8 + role][a][8 + b][c]) { CHECK(b == 0 && c > 0); continue; }
+        int longer[8] = { 0, 0, 0, 0, 8 + role, a, 8 + b, c };
+        int keys[6] = { MKLinkFlowPrefix, 8 + role, a, 8 + b, c, ReferenceCheck(longer) }, x = a * 256 + b * 16 + c;
+        MKLinkPacket p = { -1, -1, -1, -1, 0 };
+        CHECK(FeedFlow(legacy, flow, keys, &p) == 1 && p.op == 32 && p.role == role && p.x == x && p.y == 1446, @"%d %d %d %d", role, a, b, c);
+        NSString *sent = MKLinkEncodeBurst(role, a, b, c);
+        CHECK(sent.length == 6);
+        for (int i = 0; i < 6; i++) {
+            CHECK(MKLinkKeyForLetter([sent characterAtIndex:(NSUInteger)i]) == keys[i], @"%@", sent);
+            hash = (hash ^ (uint32_t)(i ? [kAlphabet characterAtIndex:(NSUInteger)keys[i]] : 'C')) * 0x01000193u;
+        }
+        packets++;
+        for (int i = 0; i < 6; i++) for (int k = 0; k < MKLinkKeyCount; k++) {
+            int old = keys[i];
+            if (k == old) continue;
+            keys[i] = k;
+            CHECK(FeedFlow(legacy, flow, keys, NULL) == 0, @"%d %d %d %d key %d changed to %d", role, a, b, c, i, k);
+            keys[i] = old;
+            changes++;
+        }
+        for (int i = 0; i < 5; i++) { // two neighbours swapped
+            if (keys[i] == keys[i + 1]) continue;
+            int swapped[6]; memcpy(swapped, keys, sizeof keys);
+            swapped[i] = keys[i + 1]; swapped[i + 1] = keys[i];
+            // Known limit of the specified check, as for scroll: c and the check swapped passes the check. It is
+            // refused unless the digits are a legal burst. Pinned exactly: then only c differs.
+            BOOL gap = i == 4 && sBurst[keys[1]][keys[2]][keys[3]][keys[5]];
+            p = (MKLinkPacket){ -1, -1, -1, -1, 0 };
+            CHECK(FeedFlow(legacy, flow, swapped, &p) == gap, @"%d %d %d %d swap %d", role, a, b, c, i);
+            CHECK(gap ? p.op == 32 && p.role == role && p.x == a * 256 + b * 16 + keys[5] && p.y == 1446 : p.op == -1);
+            swaps += gap;
+        }
+    }
+    printf("Burst: %ld packets, fnv1a32 %08x, %ld changed copies, known limit: %ld swaps of c and check accepted\n", packets, hash, changes, swaps);
+    NSDictionary *all = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] options:0 error:nil][@"padBurstAll"];
+    CHECK(packets == 774 && [all[@"count"] intValue] == 774);
+    CHECK([all[@"fnv1a32"] isEqual:([NSString stringWithFormat:@"%08x", hash])], @"%08x", hash);
+
+    for (int role = -9; role <= 17; role++) for (int a = -9; a <= 17; a++) for (int b = -9; b <= 17; b++) for (int c = -9; c <= 17; c++) {
+        BOOL want = role >= 1 && role <= 3 && a >= 1 && a <= 6 && b >= 0 && b <= 6 && c >= 0 && c <= 6 && sBurst[8 + role][a][8 + b][c];
+        CHECK((MKLinkEncodeBurst(role, a, b, c) != nil) == want, @"%d %d %d %d", role, a, b, c);
+    }
+    CHECK([MKLinkActionName(32) isEqual:@"padBurst"] && [MKLinkActionName(31) isEqual:@"flow15"] && !MKLinkActionName(33) && !MKLinkActionName(-1));
+    CHECK(!MKLinkEncode(32, 1, 0x555, 1446) && !MKLinkEncode(16, 1, 0, 0), @"internal numbers never go on the wire");
+}
+
+static BOOL ShortCheckIsRight(NSString *keys) {
+    int longer[8] = { 0 };
+    for (int i = 0; i < 4; i++) longer[4 + i] = MKLinkKeyForLetter([keys characterAtIndex:(NSUInteger)i + 1]);
+    return ReferenceCheck(longer) == MKLinkKeyForLetter([keys characterAtIndex:5]);
+}
+static void TypeAt(NSString *keys, double typed) { // pressed 10 ms apart from then on, all handled now
+    for (NSUInteger i = 0; i < keys.length; i++) {
+        int key = MKLinkKeyForLetter([keys characterAtIndex:i]);
+        Send(kEventHotKeyPressed, key, Base(), typed + 0.01 * i); Send(kEventHotKeyReleased, key, Base(), typed + 0.01 * i);
+    }
+}
+static void TestPadBurst(NSString *path) {
+    NSDictionary *v = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] options:0 error:nil];
+    CHECK([v[@"padBurst"] count] == 19 && [v[@"padBurstReject"] count] == 21);
+    NSString *got;
+    MKLink *link = NewLink();
+    [link start:Record];
+    for (NSDictionary *d in v[@"padBurst"]) {
+        int role = [d[@"role"] intValue], a = [d[@"a"] intValue], b = [d[@"b"] intValue], c = [d[@"c"] intValue];
+        NSString *keys = d[@"keys"], *want = [NSString stringWithFormat:@"%@ %@ %@", d[@"action"], d[@"x"], d[@"y"]];
+        CHECK([want isEqual:([NSString stringWithFormat:@"padBurst %d 1446", a * 256 + b * 16 + c])], @"%@", want);
+        CHECK([MKLinkEncodeBurst(role, a, b, c) isEqual:keys] && ShortCheckIsRight(keys), @"%@", keys);
+        for (int shown = 0; shown <= 3; shown++) { // only the shown role, never during a transition
+            [link setRole:shown]; Type(keys);
+            got = Take(); CHECK([got isEqual:shown == role ? want : @""], @"%@ on %d gave %@", keys, shown, got);
+        }
+        EachSingleChange(keys, ^(NSString *changed) {
+            [link setRole:role]; Type(changed);
+            NSString *bad = Take(); CHECK(bad.length == 0, @"%@ changed to %@ gave %@", keys, changed, bad);
+        });
+        for (NSUInteger i = 0; i < keys.length; i++) { // any one key lost: nothing, and the next packet is whole
+            [link setRole:role];
+            Type([keys stringByReplacingCharactersInRange:NSMakeRange(i, 1) withString:@""]);
+            got = Take(); CHECK(got.length == 0, @"%@ drop %lu gave %@", keys, i, got);
+            Type(keys); got = Take(); CHECK([got isEqual:want], @"%@ after a loss gave %@", keys, got);
+        }
+        // Auto repeat of every key adds nothing. Equal neighbours in the packet still count, each has its own key up.
+        for (NSUInteger i = 0; i < keys.length; i++) {
+            int key = MKLinkKeyForLetter([keys characterAtIndex:i]);
+            for (int n = 0; n < 3; n++) { sNow += 0.01; Send(kEventHotKeyPressed, key, Base(), sNow); }
+            Send(kEventHotKeyReleased, key, Base(), sNow);
+        }
+        Type([keys substringFromIndex:1]);
+        got = Take(); CHECK([got isEqual:want], @"%@ repeated gave %@", keys, got);
+        Type(keys); Type(keys); // two packets are two actions
+        got = Take(); CHECK([got isEqual:([NSString stringWithFormat:@"%@|%@", want, want])], @"%@ twice gave %@", keys, got);
+    }
+    for (NSDictionary *d in v[@"padBurstReject"]) {
+        NSString *keys = d[@"keys"];
+        // Refused for its own reason, not for a bad check.
+        if (keys.length == 6) CHECK(ShortCheckIsRight(keys) == ![d[@"why"] hasPrefix:@"checksum"], @"%@", d[@"why"]);
+        [link setRole:[d[@"shownRole"] intValue]];
+        Type(keys);
+        got = Take(); CHECK(got.length == 0, @"%@ gave %@", d[@"why"], got);
+    }
+
+    // Every legal burst through the whole link, back to back, with nothing lost, added or reordered.
+    for (int role = 1; role <= 3; role++) {
+        NSMutableArray *want = [NSMutableArray array];
+        [link setRole:role];
+        for (int a = 1; a <= 6; a++) for (int b = 0; b <= 6; b++) for (int c = 0; c <= (b ? 6 : 0); c++) {
+            Type(MKLinkEncodeBurst(role % 3 + 1, a, b, c)); // for another screen
+            Type(MKLinkEncodeBurst(role, a, b, c));
+            [want addObject:[NSString stringWithFormat:@"padBurst %d 1446", a * 256 + b * 16 + c]];
+        }
+        CHECK(want.count == 258 && [Take() isEqual:[want componentsJoinedByString:@"|"]], @"role %d", role);
+    }
+
+    // Mixed with every other kind, whole and cut short.
+    NSString *const burst = @"CNGVGZ", *const want = @"padBurst 1365 1446", *const flow0 = @"CBAAAM";
+    [link setRole:1];
+    Type(flow0); Type(burst); Type(kTap); Type(burst); Type(MKLinkEncode(13, 1, 5, 1446)); Type(burst); Type(@"CBGVGE");
+    for (NSString *keys in Frame(@"かな", 1)) Type(keys);
+    Type(burst); Type(MKLinkEncode(9, 1, 0, 0));
+    got = Take();
+    CHECK([got isEqual:([@[ @"flow0 45 61", want, @"tap 0 0", want, @"padKey 5 1446", want, @"flow5 495 1667", @"text:かな 0 0", want, @"stop 0 0" ]
+                        componentsJoinedByString:@"|"])], @"mixed gave %@", got);
+    for (NSUInteger cut = 1; cut < 6; cut++) {
+        NSString *part = [burst substringToIndex:cut];
+        Type(part); Type(kTap); got = Take(); CHECK([got isEqual:@"tap 0 0"], @"%@ then a tap gave %@", part, got);
+        Type(part); Type(flow0); got = Take(); CHECK([got isEqual:@"flow0 45 61"], @"%@ then a scroll gave %@", part, got);
+        Type(part); Type(burst); got = Take(); CHECK([got isEqual:want], @"%@ then a burst gave %@", part, got);
+        Type([flow0 substringToIndex:cut]); Type(burst); got = Take(); CHECK([got isEqual:want], @"scroll cut at %lu gave %@", cut, got);
+    }
+    for (NSUInteger cut = 1; cut < 10; cut++) {
+        Type([kTap substringToIndex:cut]); Type(burst); got = Take(); CHECK([got isEqual:want], @"tap cut at %lu gave %@", cut, got);
+        Type([kTap substringFromIndex:cut]); CHECK(Take().length == 0, @"the rest of the tap is gone");
+    }
+    Type(@"CNGVGZNGVGZ"); CHECK([Take() isEqual:want], @"letters after a packet are ignored");
+    Type(@"CNGVGA"); Type(@"Z"); CHECK(Take().length == 0, @"no retry after a bad checksum");
+
+    // Switching the screen, at every place in the packet.
+    for (NSUInteger cut = 1; cut < 6; cut++) for (int next = 0; next <= 3; next++) {
+        [link setRole:1]; Type([burst substringToIndex:cut]);
+        [link setRole:next]; Type([burst substringFromIndex:cut]);
+        CHECK(Take().length == 0, @"switched to %d at %lu", next, cut);
+    }
+    [link setRole:2]; Type(burst); Type(@"COGVGF"); CHECK([Take() isEqual:want], @"only the new role");
+    double typed = sNow; sNow += 0.2; [link setRole:1];
+    TypeAt(burst, typed); CHECK(Take().length == 0, @"aimed at the previous screen");
+    Type(burst); CHECK([Take() isEqual:want]);
+
+    // A lost key up: the repeated key looks like auto repeat, so nothing arrives. The next packet works.
+    for (NSUInteger i = 0; i < burst.length; i++) Send(kEventHotKeyPressed, MKLinkKeyForLetter([burst characterAtIndex:i]), Base(), sNow);
+    CHECK(Take().length == 0, @"no key ups"); Type(burst); CHECK([Take() isEqual:want]);
+
+    // 350 ms from C to the moment the last key is handled.
+    TypeWithStep(burst, 0.35 / 5); CHECK([Take() isEqual:want], @"350 ms");
+    TypeWithStep(burst, 0.351 / 5); CHECK(Take().length == 0, @"351 ms");
+    typed = sNow + 0.1; sNow = typed + 0.34; TypeAt(burst, typed); CHECK([Take() isEqual:want], @"handled 340 ms after C");
+    typed = sNow + 0.1; sNow = typed + 0.36; TypeAt(burst, typed); CHECK(Take().length == 0, @"handled 360 ms after C");
+    Type(@"CNGVG"); sNow += 0.4; Type(@"Z"); CHECK(Take().length == 0, @"finished too late");
+    Type(burst); CHECK([Take() isEqual:want], @"works after a timeout");
+
+    // Counted like any packet, and stoppable from its own action.
+    [link stop]; Type(burst); CHECK(Take().length == 0, @"after stop");
+    CHECK([link start:Record]); COUNTS(link, 0, 0);
+    Type(burst); COUNTS(link, 6, 1); Type(@"CNGMGG"); COUNTS(link, 12, 1); CHECK(Take().length == 0, @"role 0");
+    [link stop];
+    link = NewLink();
+    __weak MKLink *weakLink = link;
+    [link start:^(NSString *a, int x, int y) { Record(a, x, y); [weakLink stop]; }];
+    [link setRole:1]; Type([burst stringByAppendingString:burst]);
+    CHECK([Take() isEqual:want] && sLive == 0 && sHandlers == 0, @"stop inside the handler");
+
+    // Without the optional C key there are no bursts, and single pad keys still work.
+    link = NewLink(); sFailAt = 17;
+    CHECK([link start:Record] && !link.flowAvailable); [link setRole:1];
+    Type([burst substringFromIndex:1]); CHECK(Take().length == 0, @"letters without C");
+    Type(MKLinkEncode(13, 1, 5, 1446)); CHECK([Take() isEqual:@"padKey 5 1446"]);
+    [link stop];
+    CHECK(sLive == 0 && sHandlers == 0 && sBadDrop == 0);
 }
 
 static void TestFlow(NSString *path) {
@@ -812,8 +1020,11 @@ int main(int argc, const char **argv) {
         TestRegistration();
         TestTeardown();
         TestCounters();
+        ListBursts();
         TestFlowPackets();
         TestFlow(@(argv[1]));
+        TestBurstPackets(@(argv[1]));
+        TestPadBurst(@(argv[1]));
         printf("Link: %d checks, %d failures\n", gChecks, gFailures);
     }
     return gFailures ? 1 : 0;
