@@ -19,7 +19,11 @@ static NSMutableDictionary *Node(AXUIElementRef e) {
     AXUIElementGetPid(e, &n);
     return gTree[@(n)];
 }
+static double gSlow; // seconds each query takes
+static void (^gOnCopy)(NSString *key); // something changes while the app is being asked
 static AXError StubCopy(AXUIElementRef e, CFStringRef key, CFTypeRef *out) {
+    if (gSlow > 0) [NSThread sleepForTimeInterval:gSlow];
+    if (gOnCopy) gOnCopy((__bridge NSString *)key);
     id v = Node(e)[(__bridge NSString *)key];
     if (v == NSNull.null) return kAXErrorCannotComplete;
     if (!v) return kAXErrorAttributeUnsupported;
@@ -82,13 +86,27 @@ static void Spin(double s) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWit
 
 static id Element(int n) { return CFBridgingRelease(AXUIElementCreateApplication(900000 + n)); }
 
+// Stands in for NSRunningApplication.
+@interface FakeRun : NSObject
+@property NSString *bundleIdentifier;
+@property pid_t processIdentifier;
+@property (getter=isTerminated) BOOL terminated;
+@property NSURL *bundleURL, *executableURL;
+@property NSApplicationActivationPolicy activationPolicy; // 0 is an ordinary app
+@end
+@implementation FakeRun
+@end
+
 // Real MKWorld checks over the fake tree.
 @interface TreeWorld : MKWorld
 @property int focusValue;
+@property BOOL asksFocus; // the real focus check instead of focusValue
+@property FakeRun *fronted; // the app in front
 @property NSArray *haasList;
 @end
 @implementation TreeWorld
-- (int)focus { return _focusValue; }
+- (int)focus { return _asksFocus ? [super focus] : _focusValue; }
+- (NSRunningApplication *)front { return (id)_fronted; }
 - (NSArray<NSRunningApplication *> *)haasApps { return _haasList; }
 @end
 
@@ -96,13 +114,15 @@ static id Element(int n) { return CFBridgingRelease(AXUIElementCreateApplication
 static TreeWorld *Tree(void) {
     id app = Element(0), win = Element(1), field = Element(2), child = Element(3), other = Element(4);
     gTree = [NSMutableDictionary dictionary];
-    gTree[@900000] = [@{ @"AXWindows": @[win, other], @"AXFocusedUIElement": field } mutableCopy];
+    gTree[@900000] = [@{ @"AXWindows": @[win, other], @"AXFocusedUIElement": field, @"AXFocusedWindow": win } mutableCopy];
     gTree[@900001] = [@{ @"wid": @77, @"AXSubrole": @"AXStandardWindow", @"AXModal": @NO, @"AXChildren": @[child, field] } mutableCopy];
     gTree[@900002] = [@{ @"wid": @77, @"AXRole": @"AXTextArea", @"AXWindow": win } mutableCopy];
     gTree[@900003] = [@{ @"wid": @77, @"AXRole": @"AXGroup" } mutableCopy];
     gTree[@900004] = [@{ @"wid": @78, @"AXSubrole": @"AXStandardWindow", @"AXModal": @NO } mutableCopy];
     TreeWorld *w = [TreeWorld new];
     w.focusValue = 1;
+    w.fronted = [FakeRun new];
+    w.fronted.processIdentifier = 900000;
     [w setValue:@900000 forKey:@"_pid"];
     [w setValue:@77 forKey:@"_wid"];
     [w setValue:app forKey:@"_app"];
@@ -129,9 +149,15 @@ static BOOL Refused(int node, NSString *key, id value) { // one change to a good
 @property BOOL secret, busy; // a key would reach something protected; the last Haas request is still running
 @property int haasCode;
 @property NSMutableArray<NSNumber *> *asked; // Haas requests that got through, YES for cancel
+@property TreeWorld *tree; // when set, the real checks over the fake tree decide what is safe
+@property (copy) void (^onTrouble)(void); // runs while the target is being asked whether a toggle may go out
 @end
 @implementation FakeWorld
-- (BOOL)keyable { return !_secret; }
+- (BOOL)keyable { return _tree ? [_tree keyable] : !_secret; }
+- (int)haasTrouble {
+    if (_onTrouble) _onTrouble();
+    return _tree ? [_tree haasTrouble] : _secret || _focusValue < 0 ? 6 : _focusValue ? 0 : 5;
+}
 - (NSArray<NSRunningApplication *> *)haasApps { return @[]; }
 - (BOOL)haasBusy { return _busy; }
 - (int)haas:(BOOL)cancel { if (!_asked) _asked = [NSMutableArray array]; [_asked addObject:@(cancel)]; return _haasCode; }
@@ -150,7 +176,7 @@ static BOOL Refused(int node, NSString *key, id value) { // one change to a good
 - (BOOL)frontmost { return _focusValue == 1; }
 - (int)focus { return _focusValue; }
 - (BOOL)clearAt:(CGPoint)p { return YES; }
-- (id)editor { _looks++; return _field; }
+- (id)editor { _looks++; return _tree ? [_tree editor] : _field; }
 - (BOOL)modifiers { return _held; }
 - (BOOL)converts { return _kana; }
 - (void)post:(CGEventRef)e {
@@ -349,7 +375,7 @@ static void TestHaas(void) {
     for (int code = 1; code <= 4; code++) for (int x = 10; x <= 11; x++) {
         w.haasCode = code;
         ok = ok && Pad(h, x) && !w.asked.count && !got.count;
-        [h padTick];
+        [h askTick];
         ok = ok && [w.asked isEqual:@[@(x == 11)]] && !got.count; // asked, the answer not from inside
         Spin(0.1);
         ok = ok && w.asked.count == 1 && [got isEqual:@[@(code)]];
@@ -362,23 +388,85 @@ static void TestHaas(void) {
     w.held = NO; Spin(0.7);
     CHECK(ok && [w.asked isEqual:@[@NO]] && [got isEqual:@[@1]], "haas: waits for the modifiers, then asked once");
     clear();
-    w.held = YES; ok = Pad(h, 10); Spin(0.6); w.held = NO; Spin(0.2);
-    CHECK(ok && !w.asked.count && [got isEqual:@[@3]], "haas: modifiers held too long: not asked, one refusal");
+    for (int x = 10; x <= 11; x++) {
+        w.held = YES; ok = Pad(h, x); Spin(0.15);
+        ok = ok && !w.asked.count && !got.count;
+        Spin(0.3);
+        ok = ok && [w.asked isEqual:@[@(x == 11)]] && [got isEqual:@[@1]];
+        Spin(0.6); w.held = NO; Spin(0.6);
+        CHECK(ok && w.asked.count == 1 && got.count == 1, x == 10 ? "haas: modifiers never up: a short wait, then toggled once, no repeat" : "haas: modifiers never up: a short wait, then cancelled once, no repeat");
+        clear();
+    }
+    for (int x = 10; x <= 11; x++) {
+        w.held = YES; ok = Pad(h, x);
+        [h setValue:@(MKNow() - 1.6) forKey:@"_haasSince"]; [h askTick]; w.held = NO; Spin(0.2);
+        CHECK(ok && !w.asked.count && [got isEqual:@[@3]], x == 10 ? "haas: held up far too long: a late toggle is dropped" : "haas: held up far too long: a late cancel is dropped");
+        clear();
+    }
+    [h askTick]; Spin(0.05);
+    CHECK(!w.asked.count && !got.count, "haas: nothing waits: a tick asks nothing");
+
+    // The target answers late. The time runs from the tap to after the last question.
+    __block int looked = 0;
+    __block double slow = 0;
+    w.onTrouble = ^{ looked++; [NSThread sleepForTimeInterval:slow]; };
+    ok = Pad(h, 10); [h setValue:@(MKNow() - 1.4) forKey:@"_haasSince"]; slow = 0.2; [h askTick]; slow = 0; Spin(0.2);
+    CHECK(ok && looked == 2 && !w.asked.count && [got isEqual:@[@3]], "haas: time runs out during the last question: toggle dropped with 3, no repeat");
+    clear(); looked = 0;
+    slow = 0.8; ok = Pad(h, 10); [h askTick]; slow = 0; Spin(0.2);
+    CHECK(ok && looked == 2 && !w.asked.count && [got isEqual:@[@3]], "haas: the first question counts too: two slow ones are too late together");
+    clear(); looked = 0;
+    slow = 0.4; ok = Pad(h, 10); [h askTick]; slow = 0; Spin(0.2);
+    CHECK(ok && looked == 2 && [w.asked isEqual:@[@NO]] && [got isEqual:@[@1]], "haas: slow but in time: toggled once");
+    clear(); w.onTrouble = nil;
+    __weak FakeWorld *same = w;
+    ok = Pad(h, 10); w.onTrouble = ^{ same.block = @"lock"; }; [h askTick]; w.onTrouble = nil; w.block = nil; Spin(0.2);
+    CHECK(ok && !w.asked.count && [got isEqual:@[@6]], "haas: locked during the last question: 6, not asked, no resume");
+    clear(); looked = 0;
+    w.onTrouble = ^{ looked++; }; w.focusValue = 0; ok = Pad(h, 11); Spin(0.1); w.focusValue = 1; w.onTrouble = nil;
+    CHECK(ok && !looked && [w.asked isEqual:@[@YES]] && [got isEqual:@[@1]], "haas: cancel asks the target nothing, so a slow one cannot hold it up");
     clear();
+
+    // Toggle: 5 not in front, moved or closed, 6 dialog, protected or locked, at once and while waiting.
+    int raises = w.raises;
+    static const int codes[6] = { 5, 6, 6, 6, 5, 5 };
     for (NSUInteger i = 0; i < Troubles().count; i++) {
-        Trouble(w, i, YES); ok = !Pad(h, 10) && !Pad(h, 11); Trouble(w, i, NO); Spin(0.08);
-        ok = ok && !got.count;
-        w.held = YES; ok = ok && Pad(h, 10 + (int)i % 2); Trouble(w, i, YES); Spin(0.06); Trouble(w, i, NO); w.held = NO; Spin(0.1);
-        CHECK(ok && !w.asked.count && [got isEqual:@[@3]], ([NSString stringWithFormat:@"haas, %@: refused without an answer; while waiting: one refusal, never asked", Troubles()[i]].UTF8String));
+        int code = codes[i];
+        ok = !h.lastHaasRefusal;
+        Trouble(w, i, YES); ok = ok && !Pad(h, 10) && h.lastHaasRefusal == code; Trouble(w, i, NO); Spin(0.08);
+        ok = ok && !got.count && !w.asked.count;
+        w.held = YES; ok = ok && Pad(h, 10) && !h.lastHaasRefusal; Trouble(w, i, YES); Spin(0.06); Trouble(w, i, NO); w.held = NO; Spin(0.4);
+        CHECK(ok && !w.asked.count && [got isEqual:@[@(code)]], ([NSString stringWithFormat:@"toggle, %@: NO with reason %d; while waiting: answered %d, never asked, no resume", Troubles()[i], code, code].UTF8String));
+        clear();
+    }
+    // Cancel: only the lock stops it.
+    for (NSUInteger i = 0; i < Troubles().count; i++) {
+        BOOL lock = i == 3;
+        Trouble(w, i, YES); ok = Pad(h, 11) == !lock && h.lastHaasRefusal == (lock ? 6 : 0); Spin(0.1); Trouble(w, i, NO);
+        ok = ok && [got isEqual:lock ? @[] : @[@1]] && w.asked.count == got.count;
+        clear();
+        w.held = YES; ok = ok && Pad(h, 11); Trouble(w, i, YES); w.held = NO; Spin(0.1); Trouble(w, i, NO); Spin(0.1);
+        ok = ok && [got isEqual:lock ? @[@6] : @[@1]] && w.asked.count == !lock && ![w.asked containsObject:@NO];
+        CHECK(ok && w.raises == raises, ([NSString stringWithFormat:@"cancel, %@: %@", Troubles()[i], lock ? @"refused" : @"still goes out, once, as a cancel only"].UTF8String));
         clear();
     }
 
+    // Reasons for a NO.
+    ok = !Pad(h, 12) && !h.lastHaasRefusal && ![h input:@"padKey" x:10 y:0] && h.lastHaasRefusal == 3;
+    ok = ok && Pad(h, 11) && !h.lastHaasRefusal && ![h input:@"padKey" x:11 y:1447] && h.lastHaasRefusal == 3;
+    Spin(0.1); clear();
+    w.secret = YES; ok = ok && !Pad(h, 10) && h.lastHaasRefusal == 6 && !Pad(h, 5) && h.lastHaasRefusal == 6; w.secret = NO;
+    CHECK(ok && !w.events.count, "haas: reason 3 for anything else, 0 after a YES, not touched by keys");
+
     // Double taps and two things at once.
-    w.held = YES; ok = Pad(h, 10) && !Pad(h, 10) && !Pad(h, 10); w.held = NO; Spin(0.1);
-    CHECK(ok && [w.asked isEqual:@[@NO]] && [got isEqual:@[@1]], "haas: double tap while waiting: one request, one answer");
-    ok = !Pad(h, 10); Spin(0.1);
+    w.held = YES; ok = Pad(h, 10) && !Pad(h, 10) && h.lastHaasRefusal == 7 && !Pad(h, 10); w.held = NO; Spin(0.1);
+    CHECK(ok && [w.asked isEqual:@[@NO]] && [got isEqual:@[@1]], "haas: double tap while waiting: one request, one answer, reason 7");
+    ok = !Pad(h, 10) && h.lastHaasRefusal == 7; Spin(0.1);
     ok = ok && w.asked.count == 1 && got.count == 1 && Pad(h, 11); Spin(0.1);
-    CHECK(ok && [w.asked isEqual:(@[@NO, @YES])] && got.count == 2, "haas: second tap just after the toggle refused, cancel is not");
+    CHECK(ok && [w.asked isEqual:(@[@NO, @YES])] && got.count == 2, "haas: second tap just after the toggle refused with 7, cancel is not");
+    w.held = YES; ok = Pad(h, 11) && !Pad(h, 11) && h.lastHaasRefusal == 7; w.held = NO; Spin(0.1);
+    CHECK(ok && w.asked.count == 3 && got.count == 3, "haas: double tap on cancel: one more request, reason 7");
+    [w.asked removeLastObject]; [got removeLastObject];
     Spin(0.7);
     ok = Pad(h, 10); Spin(0.1);
     CHECK(ok && w.asked.count == 3 && got.count == 3, "haas: toggles again a little later");
@@ -386,16 +474,43 @@ static void TestHaas(void) {
     w.haasCode = 2; ok = Pad(h, 10); Spin(0.06); w.haasCode = 1; ok = ok && Pad(h, 10); Spin(0.06);
     CHECK(ok && [got isEqual:(@[@2, @1])], "haas: a toggle that failed can be repeated at once");
     clear();
-    w.busy = YES; ok = !Pad(h, 10) && !Pad(h, 11); w.busy = NO; Spin(0.1);
-    CHECK(ok && !w.asked.count && !got.count, "haas: refused while the last request is still running");
-    w.held = YES; ok = Pad(h, 10) && !Pad(h, 11); w.held = NO; Spin(0.1);
-    CHECK(ok && !w.asked.count && [got isEqual:@[@3]], "haas: toggle and cancel together: neither, one refusal for the accepted one");
+    w.busy = YES; ok = !Pad(h, 10) && h.lastHaasRefusal == 7 && !Pad(h, 11) && h.lastHaasRefusal == 7; w.busy = NO; Spin(0.1);
+    CHECK(ok && !w.asked.count && !got.count, "haas: refused with 7 while the last request is still running");
+    w.held = YES; ok = Pad(h, 10) && Pad(h, 11); w.held = NO; Spin(0.5);
+    CHECK(ok && [w.asked isEqual:@[@YES]] && [got isEqual:(@[@3, @1])], "haas: cancel while a toggle waits: only the cancel goes out, each answered once");
+    clear();
+    w.held = YES; ok = Pad(h, 11) && !Pad(h, 10) && h.lastHaasRefusal == 7; w.held = NO; Spin(0.5);
+    CHECK(ok && [w.asked isEqual:@[@YES]] && [got isEqual:@[@1]], "haas: toggle while a cancel waits: only the cancel goes out");
     clear();
     w.held = YES; ok = Pad(h, 10) && !Pad(h, 7); w.held = NO; Spin(0.1);
     CHECK(ok && !w.asked.count && !w.events.count && [got isEqual:@[@3]], "haas: return while a toggle waits: neither");
     clear();
-    w.held = YES; ok = Pad(h, 7) && !Pad(h, 10); w.held = NO; Spin(0.1);
+    w.held = YES; ok = Pad(h, 7) && !Pad(h, 10) && h.lastHaasRefusal == 7; w.held = NO; Spin(0.1);
     CHECK(ok && !w.asked.count && !w.events.count && !got.count, "haas: toggle while a key waits: neither, no answer");
+    w.field = @"field";
+    w.held = YES; ok = Text(h, @"文") && !Pad(h, 10) && h.lastHaasRefusal == 7; w.held = NO; Spin(0.1);
+    ok = ok && !w.asked.count && !w.events.count && !got.count;
+    w.held = YES; ok = ok && Pad(h, 10) && Text(h, @"文"); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.asked.count && [Typed(w) isEqual:@"文"] && [got isEqual:@[@3]], "haas: toggle while text waits: neither; text drops a waiting toggle");
+    clear(); [w.events removeAllObjects];
+    ok = YES;
+    for (int first = 0; first < 2; first++) { // keys and text wait for the modifiers as ever, whatever the cancel does
+        w.held = YES; ok = ok && (first ? Pad(h, 7) : Text(h, @"文")) && Pad(h, 11); w.held = NO; Spin(0.1);
+        ok = ok && [w.asked isEqual:@[@YES]] && [got isEqual:@[@1]] && !w.events.count;
+        clear();
+    }
+    CHECK(ok, "haas: cancel while a key or text waits: those are dropped, the cancel goes out");
+    w.held = YES; ok = Pad(h, 11) && Pad(h, 7); Spin(0.4);
+    ok = ok && [w.asked isEqual:@[@YES]] && !w.events.count; w.held = NO; Spin(0.08);
+    CHECK(ok && [Struck(w) isEqual:@"36"] && [got isEqual:@[@1]], "haas: key while a cancel waits: both go out, the key only once the modifiers are up");
+    clear(); [w.events removeAllObjects];
+    w.held = YES; ok = Pad(h, 11) && [h input:@"tap" x:720 y:988]; [h input:@"unknown" x:0 y:0]; w.held = NO; Spin(0.1);
+    CHECK(ok && [w.asked isEqual:@[@YES]] && [got isEqual:@[@1]] && w.events.count == 2, "haas: other actions do not drop a waiting cancel");
+    clear(); [w.events removeAllObjects];
+    ok = [h input:@"tap" x:720 y:988] && !Pad(h, 10) && h.lastHaasRefusal == 7 && Pad(h, 11); Spin(0.1);
+    CHECK(ok && [w.asked isEqual:@[@YES]] && w.events.count == 2, "haas: button held: toggle refused with 7, cancel goes out");
+    clear(); [w.events removeAllObjects];
+    CHECK(w.raises == raises, "haas: never raises the target");
     w.held = YES; ok = Pad(h, 10) && ![h input:@"padKey" x:0 y:1446]; w.held = NO; Spin(0.1);
     CHECK(ok && !w.asked.count && [got isEqual:@[@3]], "haas: a bad request drops a waiting toggle, answered once");
     clear();
@@ -404,11 +519,14 @@ static void TestHaas(void) {
     clear(); [w.events removeAllObjects];
 
     // No answer after the end.
-    ok = Pad(h, 10); [h padTick]; ok = ok && w.asked.count == 1; [h stop]; h.haasReply = reply; Spin(0.1);
-    CHECK(ok && !got.count && !Pad(h, 10) && !w.events.count, "haas: stopped between request and answer: silent");
-    w = [FakeWorld new]; h = Quiet(w); h.haasReply = reply;
-    w.held = YES; ok = Pad(h, 11); [h stop]; h.haasReply = reply; w.held = NO; Spin(0.1);
-    CHECK(ok && !got.count && !w.asked.count, "haas: stopped while waiting: not asked, silent");
+    ok = Pad(h, 10); [h askTick]; ok = ok && w.asked.count == 1; [h stop]; h.haasReply = reply; Spin(0.1);
+    ok = ok && !got.count && !Pad(h, 10) && h.lastHaasRefusal == 3 && !Pad(h, 11) && h.lastHaasRefusal == 3; Spin(0.4);
+    CHECK(ok && w.asked.count == 1 && !w.events.count, "haas: stopped between request and answer: silent, then refused with 3");
+    for (int x = 10; x <= 11; x++) {
+        w = [FakeWorld new]; h = Quiet(w); h.haasReply = reply;
+        w.held = YES; ok = Pad(h, x); [h stop]; h.haasReply = reply; Spin(0.4); w.held = NO; Spin(0.1);
+        CHECK(ok && !got.count && !w.asked.count, x == 10 ? "haas: stopped while a toggle waits: not asked, silent" : "haas: stopped while a cancel waits: not asked, silent");
+    }
     w = [FakeWorld new]; h = Quiet(w); h.haasReply = reply;
     w.held = YES; ok = Pad(h, 10); w.gone = YES; [h check]; h.haasReply = reply; w.held = NO; Spin(0.1);
     CHECK(ok && !got.count && !w.asked.count, "haas: window closed while waiting: the error alone, no answer");
@@ -428,16 +546,6 @@ static void TestHaas(void) {
     w.held = NO; Spin(0.1);
     CHECK(!gone && !w.asked.count && !got.count, "haas: released hub: not asked, silent");
 }
-
-// Stands in for NSRunningApplication.
-@interface FakeRun : NSObject
-@property NSString *bundleIdentifier;
-@property pid_t processIdentifier;
-@property (getter=isTerminated) BOOL terminated;
-@property NSURL *bundleURL, *executableURL;
-@end
-@implementation FakeRun
-@end
 
 static FakeRun *Run(NSURL *bundle, NSString *exe) {
     FakeRun *r = [FakeRun new];
@@ -545,6 +653,100 @@ static void TestKeyable(void) {
                          @[@2, @"AXSubrole"], @[@2, @"AXWindow"], @[@2, @"AXContainsProtectedContent"]])
         ok = ok && Unkeyable([q[0] intValue], q[1], NSNull.null);
     CHECK(ok, "keyable: any failed query refuses");
+}
+
+// ---- whether a toggle may go to the target
+static int Toggleable(int node, NSString *key, id value) { // the reason after one change to a good tree, nil removes; -1 if it was not good
+    TreeWorld *w = Tree();
+    w.asksFocus = YES;
+    if ([w haasTrouble]) return -1;
+    gTree[@(900000 + node)][key] = value;
+    return [w haasTrouble];
+}
+
+// Claude as 0.4.2 refused it: few details, queries that fail, and a second window that calls itself a dialog.
+static TreeWorld *Vague(void) {
+    TreeWorld *t = Tree();
+    t.asksFocus = YES;
+    gTree[@900000][@"AXFocusedUIElement"] = NSNull.null;
+    gTree[@900001] = [@{ @"wid": @77, @"AXChildren": @[Element(3), Element(5)] } mutableCopy];
+    gTree[@900003] = [@{ @"AXRole": NSNull.null } mutableCopy];
+    gTree[@900004] = [@{ @"wid": @78, @"AXSubrole": @"AXSystemDialog", @"AXModal": NSNull.null } mutableCopy];
+    return t;
+}
+
+static void TestTrouble(void) {
+    BOOL ok = YES;
+    for (NSArray *q in @[@[@3, @"AXRole"], @[@4, @"AXSubrole"], @[@4, @"AXModal"], @[@0, @"AXWindows"], @[@1, @"AXChildren"], @[@1, @"AXModal"], @[@1, @"AXSubrole"],
+                         @[@0, @"AXFocusedUIElement"], @[@2, @"AXWindow"], @[@2, @"AXSubrole"], @[@2, @"AXRole"], @[@2, @"AXContainsProtectedContent"]])
+        ok = ok && !Toggleable([q[0] intValue], q[1], nil) && !Toggleable([q[0] intValue], q[1], NSNull.null) && !Toggleable([q[0] intValue], q[1], @"x");
+    CHECK(ok, "toggle: optional details missing, failing or malformed: allowed");
+    ok = YES;
+    for (NSString *kind in @[@"AXDialog", @"AXSystemDialog", @"AXFloatingWindow", @"AXUnknown"]) ok = ok && !Toggleable(4, @"AXSubrole", kind);
+    CHECK(ok && Unkeyable(4, @"AXSubrole", @"AXDialog"), "toggle: another window that calls itself a dialog: allowed, keys still refused");
+    TreeWorld *t = Vague();
+    CHECK(![t haasTrouble] && ![t keyable] && ![t editor], "toggle: all of that at once: allowed, keys and text still refused");
+
+    CHECK(Toggleable(2, @"AXSubrole", @"AXSecureTextField") == 6 && Toggleable(2, @"AXContainsProtectedContent", @YES) == 6, "toggle: password field, protected content: 6");
+    CHECK(Toggleable(3, @"AXRole", @"AXSheet") == 6 && Toggleable(1, @"AXModal", @YES) == 6 && Toggleable(4, @"AXModal", @YES) == 6, "toggle: sheet, modal window: 6");
+    t = Vague(); gSecure = YES; ok = [t haasTrouble] == 6; gSecure = NO; ok = ok && ![t haasTrouble];
+    gTree[@900005] = [@{ @"AXRole": @"AXSheet" } mutableCopy]; ok = ok && [t haasTrouble] == 6;
+    CHECK(ok, "toggle: secure input and a sheet count with few details too: 6");
+    ok = Toggleable(0, @"AXFocusedWindow", Element(4)) == 5 && Toggleable(0, @"AXFocusedWindow", nil) == 5 && Toggleable(0, @"AXFocusedWindow", NSNull.null) == 5;
+    CHECK(ok && Toggleable(2, @"AXWindow", Element(4)) == 5 && Toggleable(1, @"wid", @79) == 5, "toggle: focus in another window or unknown: 5");
+    t = Vague(); t.fronted.processIdentifier = 5; ok = [t haasTrouble] == 5;
+    t.fronted.activationPolicy = NSApplicationActivationPolicyAccessory; ok = ok && [t haasTrouble] == 6;
+    t.fronted = nil; ok = ok && [t haasTrouble] == 6;
+    CHECK(ok, "toggle: another app in front 5, a system prompt or nothing 6");
+
+    // Changes while the app is being asked.
+    __block TreeWorld *u = Tree();
+    u.asksFocus = YES;
+    gOnCopy = ^(NSString *key) { if ([key isEqual:@"AXChildren"]) gTree[@900000][@"AXFocusedWindow"] = Element(4); };
+    ok = [u haasTrouble] == 5;
+    u = Tree(); u.asksFocus = YES;
+    gOnCopy = ^(NSString *key) { if ([key isEqual:@"AXFocusedWindow"]) u.fronted.processIdentifier = 5; };
+    ok = ok && [u haasTrouble] == 5;
+    u = Tree(); u.asksFocus = YES;
+    gOnCopy = ^(NSString *key) { if ([key isEqual:@"AXFocusedWindow"]) gSecure = YES; };
+    ok = ok && [u haasTrouble] == 6;
+    gOnCopy = nil; gSecure = NO;
+    CHECK(ok, "toggle: focus, app or secure input changing during the check is noticed");
+    t = Tree(); t.asksFocus = YES;
+    NSMutableArray *many = [NSMutableArray array];
+    for (int i = 0; i < 100; i++) [many addObject:Element(3)];
+    gTree[@900001][@"AXChildren"] = many;
+    gSlow = 0.03; double start = MKNow(); ok = ![t haasTrouble]; double took = MKNow() - start; gSlow = 0;
+    CHECK(ok && took < 0.6, "toggle: a slow app with many parts does not hold things up");
+
+    // The whole way, from the button to the request.
+    FakeWorld *w = [FakeWorld new];
+    w.haasCode = 1;
+    MKHub *h = Quiet(w);
+    w.tree = Vague();
+    NSMutableArray<NSNumber *> *got = [NSMutableArray array];
+    h.haasReply = ^(int code) { [got addObject:@(code)]; };
+    w.held = YES; ok = !Pad(h, 7) && !Pad(h, 5) && !Text(h, @"文") && Pad(h, 10); Spin(0.8); w.held = NO; Spin(0.6);
+    CHECK(ok && [w.asked isEqual:@[@NO]] && [got isEqual:@[@1]] && !w.events.count, "0.4.2 case, modifiers down as well: toggle goes out once, keys stay refused");
+    [h setValue:@0 forKey:@"_toggled"];
+    w.held = YES; ok = Pad(h, 10); gTree[@900000][@"AXFocusedWindow"] = Element(4); Spin(0.06);
+    gTree[@900000][@"AXFocusedWindow"] = Element(1); w.held = NO; Spin(0.4);
+    CHECK(ok && w.asked.count == 1 && [got isEqual:(@[@1, @5])], "0.4.2 case, focus leaves and returns while waiting: 5, not asked");
+    gTree[@900005] = [@{ @"AXRole": @"AXSheet" } mutableCopy];
+    ok = !Pad(h, 10) && h.lastHaasRefusal == 6 && Pad(h, 11); Spin(0.1);
+    CHECK(ok && [w.asked isEqual:(@[@NO, @YES])], "0.4.2 case, sheet on the target: toggle refused with 6, cancel goes out");
+    // The very last query to the app is the one that hangs, or the Mac is locked during it.
+    [gTree removeObjectForKey:@900005]; [got removeAllObjects]; [w.asked removeAllObjects]; [h setValue:@0 forKey:@"_toggled"];
+    ok = Pad(h, 10);
+    gOnCopy = ^(NSString *key) { if ([key isEqual:@"AXFocusedWindow"]) [NSThread sleepForTimeInterval:1.6]; };
+    [h askTick]; gOnCopy = nil; Spin(0.2);
+    CHECK(ok && !w.asked.count && [got isEqual:@[@3]], "real checks, the last query hangs: toggle dropped with 3");
+    [got removeAllObjects]; [w.asked removeAllObjects]; [h setValue:@0 forKey:@"_toggled"];
+    ok = Pad(h, 10);
+    gOnCopy = ^(NSString *key) { if ([key isEqual:@"AXFocusedWindow"]) w.block = @"lock"; };
+    [h askTick]; gOnCopy = nil; w.block = nil; Spin(0.2);
+    CHECK(ok && !w.asked.count && [got isEqual:@[@6]], "real checks, locked during the last query: 6, not asked");
+    [h stop];
 }
 
 int main(void) {
@@ -745,6 +947,7 @@ int main(void) {
         TestKeyable();
         TestPad();
         TestHaas();
+        TestTrouble();
         TestHandover();
         CHECK(gPosts == 1, "pad: no key left through anything but the fake world");
         CHECK(gChanges == 0, "no AX change was attempted");

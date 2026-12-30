@@ -205,7 +205,10 @@ static NSArray<NSString *> *MKPieces(NSString *text) {
 
 // ---- Pad keys --------------------------------------------------------------
 static const int kMKPadMark = 0x5A6; // y of every valid padKey
-static const double kMKPadWait = 0.5; // each key or Haas request waits at most this long for the modifiers
+static const double kMKPadWait = 0.5; // each key waits at most this long for the modifiers
+static const double kMKHaasWait = 0.3; // a Haas request gives the keys of the link this long to come up, then goes out anyway
+static const double kMKHaasStale = 1.5; // but never this late, whatever held it up
+static const double kMKHaasLook = 0.3; // no further optional question to the target app after this long
 static const double kMKHaasGap = 0.8; // a second toggle this soon is a double tap: it would undo the first
 static const double kMKHaasBusy = 3; // a CLI that hangs blocks further requests only this long
 enum { kMKPadKeys = 8, kMKPadToggle = 10, kMKPadCancel = 11 };
@@ -252,6 +255,7 @@ static double MKNow(void);
 - (BOOL)clearAt:(CGPoint)p;
 - (id)editor; // focused ordinary text field of the target, nil when anything is unclear
 - (BOOL)keyable; // a plain key would reach the target window and nothing protected. Needs no text field: Rex may not report one
+- (int)haasTrouble; // why no toggle may go out for the target: 0 nothing, 5 the focus is elsewhere, 6 something protected or a dialog
 - (NSArray<NSRunningApplication *> *)haasApps;
 - (BOOL)haasBusy; // the last request is still being handed over
 - (int)haas:(BOOL)cancel; // hands over one request at once, see haasReply for the result
@@ -291,6 +295,15 @@ static BOOL MKOff(id e, CFStringRef key) {
     id v = nil;
     return MKKnown(e, key, &v) && (!v || ([v isKindOfClass:NSNumber.class] && ![v boolValue]));
 }
+
+// For attributes an app may leave out: the value, nil when absent or unknown. Asks nothing once the time is up.
+static id MKHint(id e, CFStringRef key, double until) {
+    id v = nil;
+    if (!e || CFGetTypeID((__bridge CFTypeRef)e) != AXUIElementGetTypeID() || MKNow() > until) return nil;
+    return MKKnown(e, key, &v) ? v : nil;
+}
+
+static BOOL MKYes(id v) { return [v isKindOfClass:NSNumber.class] && [v boolValue]; }
 
 static CGWindowID MKWindowID(id element) {
     MKGetWindowFn fn = MKGetWindow();
@@ -581,6 +594,27 @@ static BOOL MKCGFrame(CGWindowID wid, pid_t pid, CGRect *out) {
 
 - (NSArray<NSRunningApplication *> *)haasApps { return [NSRunningApplication runningApplicationsWithBundleIdentifier:kMKHaasID]; }
 
+// Haas gets a command, never a key, so unlike keyable this refuses only what is known to be wrong. What an app does not
+// report (Electron, terminals) and its other windows, dialogs included, do not matter. The focus on the target always does.
+- (int)haasTrouble {
+    if ([self frontmost]) {
+        double until = MKNow() + kMKHaasLook;
+        id e = MKHint(_app, kAXFocusedUIElementAttribute, until);
+        if ([MKHint(e, kAXSubroleAttribute, until) isEqual:(__bridge id)kAXSecureTextFieldSubrole]) return 6;
+        if (MKYes(MKHint(e, CFSTR("AXContainsProtectedContent"), until)) || MKYes(MKHint(_win, kAXModalAttribute, until))) return 6;
+        id children = MKHint(_win, kAXChildrenAttribute, until), windows = MKHint(_app, kAXWindowsAttribute, until);
+        if ([children isKindOfClass:NSArray.class])
+            for (id c in children) if ([MKHint(c, kAXRoleAttribute, until) isEqual:(__bridge id)kAXSheetRole]) return 6;
+        if ([windows isKindOfClass:NSArray.class]) // a modal window blocks the target too
+            for (id w in windows) if (MKYes(MKHint(w, kAXModalAttribute, until))) return 6;
+        CGWindowID wid = MKWindowID(MKHint(e, kAXWindowAttribute, until));
+        if (wid && wid != _wid) return 5;
+    }
+    int focus = [self focus]; // last, with secure input: the queries above take time
+    if (focus < 0 || IsSecureEventInputEnabled()) return 6;
+    return focus == 1 && [self frontmost] ? 0 : 5;
+}
+
 - (BOOL)haasBusy { return _handover.running && MKNow() - _handed < kMKHaasBusy; }
 
 // Only ever talks to a Haas that is running already, through its own executable and with one fixed argument.
@@ -752,9 +786,12 @@ typedef NS_ENUM(int, MKState) { MKIdle, MKPlacing, MKOpening, MKLive, MKDone };
     NSArray<NSString *> *_pieces;
     id _editor;
     double _typeUntil;
-    // or, in the same place, pad keys or one Haas request
+    // or, in the same place, pad keys
     NSMutableArray<NSArray<NSNumber *> *> *_keys; // pad key and its own deadline, oldest first
+    // one Haas request, apart from text and keys
+    NSTimer *_asking;
     int _haas; // kMKPadToggle or kMKPadCancel, 0 for none
+    double _haasSince; // when it came in, before the first look at the target
     double _toggled; // when the last toggle was handed over
     // guarded by @synchronized(self)
     NSUInteger _gen;
@@ -995,6 +1032,7 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
         _scheduled = NO;
     }
     [self cancelText];
+    [self endHaas:3]; // silent by now
     [self cancelScroll:@"接続が終わりました"];
     [self releaseButton];
     [_settle invalidate]; _settle = nil;
@@ -1030,10 +1068,14 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     NSNumber *step = @{@"up": @160, @"down": @-160, @"fastUp": @590, @"fastDown": @-590}[action];
     int flow = MKFlow(action);
     BOOL scrolls = step || flow;
+    BOOL pad = [action isEqualToString:@"padKey"], haas = pad && (x == kMKPadToggle || x == kMKPadCancel);
+    if (haas) _lastHaasRefusal = 3;
     if (_state != MKLive) { if (scrolls) self.scrollStatus = @"拒否：接続中ではありません"; return NO; }
-    if ([action isEqualToString:@"padKey"]) return [self pad:x y:y];
+    if (haas && y == kMKPadMark) return !(_lastHaasRefusal = [self ask:x]);
+    if (pad) return [self pad:x y:y];
     BOOL typing = _typing != nil;
-    [self cancelText]; // any new action drops the waiting text, keys or Haas request
+    [self cancelText]; // any new action drops the waiting text, keys or toggle
+    [self dropToggle];
     NSString *other = @"別の操作がありました";
     if ([action hasPrefix:@"text:"]) { [self stopScroll:other]; return !typing && !x && !y && [self type:[action substringFromIndex:5]]; }
     BOOL right = [action isEqualToString:@"right"], click = right || [action isEqualToString:@"tap"];
@@ -1100,31 +1142,26 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 }
 
 - (void)cancelText {
-    BOOL asked = _haas != 0;
     [_typing invalidate];
     _typing = nil;
     _pieces = nil;
     _editor = nil;
     _keys = nil;
-    _haas = 0;
-    if (asked) [self answer:3]; // it was accepted, so it gets its answer
 }
 
 // YES means accepted, as for text. Keys tapped quickly wait together and go out in order. Any other pair is ambiguous, so
-// neither goes out; only a double tap on one Haas button counts as a single request. Never raises the target.
+// neither goes out. Never raises the target.
 - (BOOL)pad:(int)x y:(int)y {
-    BOOL valid = y == kMKPadMark && x >= 1 && x <= kMKPadCancel, haas = valid && x >= kMKPadToggle;
-    if (haas && _haas == x) return NO;
-    BOOL waiting = _typing != nil, joins = valid && !haas && _keys.count && _keys.count < kMKPadKeys;
+    BOOL valid = y == kMKPadMark && x >= 1 && x < kMKPadToggle;
+    BOOL waiting = _typing || _haas == kMKPadToggle, joins = valid && _keys.count && _keys.count < kMKPadKeys;
     if (!joins) [self cancelText];
+    [self dropToggle];
     [self stopScroll:@"別の操作がありました"];
     if (!valid || (waiting && !joins)) return NO;
     if (_held || ![self padSafe]) { [self cancelText]; return NO; }
-    if (haas && ([_world haasBusy] || (x == kMKPadToggle && MKNow() - _toggled < kMKHaasGap))) return NO;
     double until = MKNow() + kMKPadWait;
     if (joins) { [_keys addObject:@[@(x), @(until)]]; return YES; }
-    if (haas) _haas = x; else _keys = [NSMutableArray arrayWithObject:@[@(x), @(until)]];
-    _typeUntil = until;
+    _keys = [NSMutableArray arrayWithObject:@[@(x), @(until)]];
     _typing = [self every:0.02 run:^(MKHub *me) { [me padTick]; }];
     return YES;
 }
@@ -1132,21 +1169,13 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 - (BOOL)padSafe { return [self steady] && [_world focus] == 1 && [_world frontmost] && [_world keyable]; }
 
 - (void)padTick {
-    while (_haas || _keys.count) {
+    while (_keys.count) {
         // When the oldest key runs out of time all are dropped: a later one alone could do something else.
-        if (![self padSafe] || MKNow() > (_haas ? _typeUntil : _keys[0][1].doubleValue)) break;
+        if (![self padSafe] || MKNow() > _keys[0][1].doubleValue) break;
         if ([_world modifiers]) return; // the next tick looks again
-        if (_haas) {
-            BOOL cancel = _haas == kMKPadCancel;
-            _haas = 0;
-            int code = [_world haas:cancel];
-            if (code == 1 && !cancel) _toggled = MKNow();
-            [self answer:code];
-        } else {
-            int x = _keys[0][0].intValue;
-            [_keys removeObjectAtIndex:0];
-            if (![self strike:x]) break;
-        }
+        int x = _keys[0][0].intValue;
+        [_keys removeObjectAtIndex:0];
+        if (![self strike:x]) break;
     }
     [self cancelText];
 }
@@ -1164,6 +1193,60 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     if (down) CFRelease(down);
     if (up) CFRelease(up);
     return ok;
+}
+
+// One Haas request, handed over once or never. 0 accepted, else the reason for lastHaasRefusal. Never raises the target.
+// A cancel can only end a recording, so it needs no focus and wins over whatever waits; later actions do not drop it.
+- (int)ask:(int)x {
+    double began = MKNow(); // the first look at the target counts too: it can take long
+    if (_haas == x || _haas == kMKPadCancel) return 7; // the waiting one still goes out, once
+    BOOL cancel = x == kMKPadCancel, waiting = _typing != nil;
+    [self cancelText];
+    [self dropToggle];
+    [self stopScroll:@"別の操作がありました"];
+    if (!cancel && (waiting || _held || MKNow() - _toggled < kMKHaasGap)) return 7;
+    if ([_world haasBusy]) return 7; // a cancel could overtake the toggle before it
+    int problem = [self haasProblem:x];
+    if (problem) return problem;
+    _haas = x;
+    _haasSince = began;
+    _asking = [self every:0.02 run:^(MKHub *me) { [me askTick]; }];
+    return 0;
+}
+
+- (int)haasProblem:(int)x {
+    if ([_world blocked]) return 6;
+    if (x == kMKPadCancel) return 0;
+    CGRect now = CGRectZero;
+    return [_world cgFrame:&now] && MKNear(now, _placed, 1) ? [_world haasTrouble] : 5;
+}
+
+- (void)askTick {
+    if (!_haas) return;
+    double age = MKNow() - _haasSince;
+    int code = age > kMKHaasStale ? 3 : [self haasProblem:_haas];
+    if (!code) {
+        if (age < kMKHaasWait && [_world modifiers]) return; // the next tick looks again
+        // The target may have answered late and the Mac may be locked by now. The clock is read last.
+        code = [_world blocked] ? 6 : MKNow() - _haasSince > kMKHaasStale ? 3 : 0;
+    }
+    if (!code) {
+        BOOL cancel = _haas == kMKPadCancel;
+        code = [_world haas:cancel];
+        if (code == 1 && !cancel) _toggled = MKNow();
+    }
+    [self endHaas:code];
+}
+
+- (void)dropToggle { if (_haas == kMKPadToggle) [self endHaas:3]; }
+
+// The request was accepted, so it gets its one answer.
+- (void)endHaas:(int)code {
+    [_asking invalidate];
+    _asking = nil;
+    if (!_haas) return;
+    _haas = 0;
+    [self answer:code];
 }
 
 // Silent once stopped, also when the stop comes between this call and the answer. Teardown gets here from dealloc.

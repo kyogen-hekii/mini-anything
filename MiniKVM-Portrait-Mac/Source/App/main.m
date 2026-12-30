@@ -1,4 +1,4 @@
-// MiniKVM Portrait 0.4.2 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
+// MiniKVM Portrait 0.4.3 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
 // 起動しただけでは何も取得・移動・登録しない。利用者が窓を選んで開始した間だけ動く。
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -31,15 +31,17 @@
 @end
 @protocol MKHaasHub <NSObject> // Haas の結果を返せる Hub だけが持つ。必ず respondsToSelector で確かめてから渡す
 @optional
-@property (nonatomic, copy) void (^haasReply)(int code); // input が YES を返した padKey 10 / 11 ごとに、後から1回だけ。1 渡せた / 2 未起動 / 3 拒否 / 4 起動失敗
+@property (nonatomic, copy) void (^haasReply)(int code); // input が YES を返した padKey 10 / 11 ごとに、後から1回だけ。1 渡せた / 2 未起動 / 3 その他の拒否 / 4 起動失敗 / 5 窓が前面でないか動いた / 6 保護入力・ダイアログ・ロック / 7 処理中
+@property (nonatomic, readonly) int lastHaasRefusal; // input が padKey 10 / 11 に NO を返した直後にだけ読む。5〜7 は上と同じ意味で、それ以外は 3 とみなす。haasReply だけを持つ Hub もある
 @end
 
 #pragma mark - 幾何と合成 (左上原点・物理ピクセル。Final/Release/main.m と同じ配置)
 enum { VPW = 1440, VPH = 1976, VOW = 2560, VOH = 1440, VOX = 292, VMX = 96, VMY = 512, VMW = 64, VMH = 48, MKSX = 2352, MKCY = 800, MKVY = 1056, MKHY = 1248 };
-static NSString *const kVersion = @"0.4.2"; // Info.plist と同じ値。上げる時は kVersionMark も必ず見直す
-static const uint32_t kVersionMark[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFF0000FF}; // 0.4.2 だけの版の目印 (上から 水色 / 黄 / 青。0.4.1 は3枚目が緑)
+static NSString *const kVersion = @"0.4.3"; // Info.plist と同じ値。上げる時は kVersionMark も必ず見直す
+static const uint32_t kVersionMark[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFF0000}; // 0.4.3 だけの版の目印 (上から 水色 / 黄 / 赤。3枚目は 0.4.2 が青、0.4.1 が緑)
 _Static_assert(MKSX >= VOX + VPH && MKSX + VMW <= VOW && MKVY >= MKCY + 4 * VMH && MKHY >= MKVY + 3 * VMH && MKHY + 2 * VMH <= VOH, "版の目印と Haas の応答は右余白の空きに収める");
-static const uint32_t kHaasColor[5] = {0xFF101010, 0xFF00FF00, 0xFFFF0000, 0xFFFFFF00, 0xFFFF00FF}; // まだ無し 黒 / 渡せた 緑 / 未起動 赤 / 拒否 黄 / 起動失敗 紫
+// 結果の値の順。まだ無し 黒 / 渡せた 緑 / 未起動 赤 / その他の拒否 黄 / 起動失敗 紫 / 窓が前面でないか動いた 水色 / 保護入力・ダイアログ・ロック 青 / 処理中 白
+static const uint32_t kHaasColor[8] = {0xFF101010, 0xFF00FF00, 0xFFFF0000, 0xFFFFFF00, 0xFFFF00FF, 0xFF00FFFF, 0xFF0000FF, 0xFFFFFFFF};
 enum { MKIY = MKHY + 2 * VMH }; // 1344。Haas の音声入力の使用状況は、応答のすぐ下の1枚
 _Static_assert(MKIY == 1344 && MKIY + VMH <= VOH, "音声入力の使用状況は右余白の空きに収める");
 static const uint32_t kInputColor[4] = {0xFF101010, 0xFF00FFFF, 0xFFFFFFFF, 0xFFFF0000}; // MKHaasInput の値の順。不明 黒 / 使用中 水色 / 未使用 白 / 未起動 赤
@@ -59,13 +61,13 @@ static void MKBlock(uint32_t *dst, int x0, int y0, uint32_t c) {
 // 対応表示は上から 黄 / 登録済みの役割 (mask の bit0 Rex=赤, bit1 Chrome=緑, bit2 Claude=青) / 短いスクロール (可=水色, 不可=赤紫) / 黄。
 // 版の目印は役割・鼓動・登録・短いスクロールに関係なく、出力には必ず描く。以前の帯と対応表示の位置と色は変えない。
 // Haas の応答も必ず描く。切替中に消すと、iPad には白から黒への反転 (新しい応答) に見えてしまう。
-// haas = 結果 (0〜4) * 2 + 反転 (0 黒, 1 白)。0 が初期の黒 / 黒。
+// haas = 結果 (0〜7) * 2 + 反転 (0 黒, 1 白)。0 が初期の黒 / 黒。
 static void VPCompose(const uint32_t *src, uint32_t *dst, int role, int beat, int mask, BOOL flow, int haas) {
     for (size_t i = 0; i < (size_t)VOW * VOH; i++) dst[i] = kMargin;
     for (int b = 0; b < 8; b++) MKBlock(dst, VMX, VMY + b * VMH, kMarker[b]);
     for (int b = 0; b < 3; b++) MKBlock(dst, MKSX, MKVY + b * VMH, kVersionMark[b]);
     MKBlock(dst, MKSX, MKHY, haas & 1 ? 0xFFFFFFFF : 0xFF101010);
-    MKBlock(dst, MKSX, MKHY + VMH, kHaasColor[haas >= 0 && haas < 10 ? haas / 2 : 0]);
+    MKBlock(dst, MKSX, MKHY + VMH, kHaasColor[haas >= 0 && haas < 16 ? haas / 2 : 0]);
     if (role >= 1 && role <= 3) {
         const uint32_t s[5] = {0xFFFF00FF, 0xFF00FFFF, kRoleColor[role], beat & 1 ? 0xFF101010 : 0xFFFFFFFF, 0xFF00FFFF};
         for (int b = 0; b < 5; b++) MKBlock(dst, MKSX, VMY + b * VMH, s[b]);
@@ -446,21 +448,28 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
     BOOL text = MKTextOK(a, x, y), pad = MKPadAction(a, x, y); // 本文は Hub へ渡すだけで、保存も記録も表示もしない
     if (!text && !pad && (!MKPointAction(a) || x < 0 || y < 0 || x >= VPW || y >= VPH)) return;
     BOOL done = [_hub input:a x:x y:y]; if (_state != MKLive) return;
-    if (pad && x >= MKPadHaas) { if (!done) { [self showHaas:3]; return; } _haasDue++; } // 断られたらHubからの結果は来ないので、ここで拒否を出す
+    if (pad && x >= MKPadHaas) { if (!done) { [self showHaas:[self haasRefusal]]; return; } _haasDue++; } // 断られたらHubからの結果は来ないので、ここで理由を出す
     NSString *m = done ? [self liveText] : text ? @"文字を入力できませんでした。入力欄を選んでから送り直してください。" : pad ? @"キーを送れませんでした。表示中のウィンドウを前面にしてから押し直してください。" : @"その位置は操作できないため、何もしませんでした。";
     if (![m isEqual:_message]) { _message = m; [self changed]; }
+}
+- (int)haasRefusal { // 断られた直後に読む。理由を持たない古い Hub と、5〜7 以外の値は「その他」の 3
+    id<MKHaasHub> h = (id<MKHaasHub>)_hub; int why = [h respondsToSelector:@selector(lastHaasRefusal)] ? h.lastHaasRefusal : 3;
+    return why >= 5 && why <= 7 ? why : 3;
 }
 - (void)haasDone:(int)code { // 結果は受け付けた順に1つずつ。待っていない結果と知らない値は出さない
     if (_haasOld) { _haasOld--; return; }
     if (!_haasDue) return;
-    _haasDue--; if (code >= 1 && code <= 4) [self showHaas:code];
+    _haasDue--; if (code >= 1 && code <= 7) [self showHaas:code];
 }
 // 応答は1つずつ、haasHold 秒は見せる。続けて2回反転すると元の色へ戻り、iPad には応答が無かったように見えるため。
 // (Hub は、待っている切替がある時に取消が来ると、取消を断り、同時に切替へも拒否を返す)
 - (void)showHaas:(int)code { [_haasShow addObject:@(code)]; if (_haasShow.count == 1) [self turnHaas]; } // 先頭が今見せているもの
 - (void)turnHaas { // 応答ごとに白黒を反転し、続けて同じ結果でも iPad が見分けられるようにする
-    NSString *const say[5] = {nil, @"Haasへ操作を渡しました。録音できたかは、Haasの表示で確かめてください。", @"Haasが起動していません。このMacで起動してから、もう一度押してください。",
-        @"Haasを操作できませんでした。少し待ち、表示中のウィンドウを前面にしてから押し直してください。", @"Haasへの操作を始められませんでした。このMacでHaasを確かめてください。"};
+    NSString *const say[8] = {nil, @"Haasへ操作を渡しました。録音できたかは、Haasの表示で確かめてください。", @"Haasが起動していません。このMacで起動してから、もう一度押してください。",
+        @"Haasを操作できませんでした。少し待ち、表示中のウィンドウを前面にしてから押し直してください。", @"Haasへの操作を始められませんでした。このMacでHaasを確かめてください。",
+        @"Haasを操作しませんでした。表示中のウィンドウが前面にないか、動いています。前面に戻して押し直してください。",
+        @"Haasを操作しませんでした。保護入力、ダイアログ、画面ロックのいずれかです。解除して押し直してください。",
+        @"Haasは前の操作を処理中です。続けて押さず、少し待ってから押し直してください。"};
     int code = _haasShow[0].intValue; NSMutableArray *mine = _haasShow; __weak typeof(self) w = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_haasHold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         MKSession *S = w; if (!S || S->_haasShow != mine) return; // 受付を閉じたか切り替えた後
