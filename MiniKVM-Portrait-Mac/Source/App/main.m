@@ -1,9 +1,10 @@
-// MiniKVM Portrait 0.4.1 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
+// MiniKVM Portrait 0.4.2 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
 // 起動しただけでは何も取得・移動・登録しない。利用者が窓を選んで開始した間だけ動く。
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <QuartzCore/QuartzCore.h>
 #import "../Engine/VPDisplayFallback.h"
+#import "HaasInput.h"
 #if __has_include("../Hub/Hub.h")
 #import "../Hub/Hub.h"
 #else
@@ -28,12 +29,20 @@
 @optional
 @property (nonatomic, readonly) BOOL flowAvailable;
 @end
+@protocol MKHaasHub <NSObject> // Haas の結果を返せる Hub だけが持つ。必ず respondsToSelector で確かめてから渡す
+@optional
+@property (nonatomic, copy) void (^haasReply)(int code); // input が YES を返した padKey 10 / 11 ごとに、後から1回だけ。1 渡せた / 2 未起動 / 3 拒否 / 4 起動失敗
+@end
 
 #pragma mark - 幾何と合成 (左上原点・物理ピクセル。Final/Release/main.m と同じ配置)
-enum { VPW = 1440, VPH = 1976, VOW = 2560, VOH = 1440, VOX = 292, VMX = 96, VMY = 512, VMW = 64, VMH = 48, MKSX = 2352, MKCY = 800, MKVY = 1056 };
-static NSString *const kVersion = @"0.4.1"; // Info.plist と同じ値。上げる時は kVersionMark も必ず見直す
-static const uint32_t kVersionMark[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFF00FF00}; // 0.4.1 だけの版の目印 (上から 水色 / 黄 / 緑)
-_Static_assert(MKSX >= VOX + VPH && MKSX + VMW <= VOW && MKVY >= MKCY + 4 * VMH && MKVY + 3 * VMH <= VOH, "版の目印は右余白の空きに収める");
+enum { VPW = 1440, VPH = 1976, VOW = 2560, VOH = 1440, VOX = 292, VMX = 96, VMY = 512, VMW = 64, VMH = 48, MKSX = 2352, MKCY = 800, MKVY = 1056, MKHY = 1248 };
+static NSString *const kVersion = @"0.4.2"; // Info.plist と同じ値。上げる時は kVersionMark も必ず見直す
+static const uint32_t kVersionMark[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFF0000FF}; // 0.4.2 だけの版の目印 (上から 水色 / 黄 / 青。0.4.1 は3枚目が緑)
+_Static_assert(MKSX >= VOX + VPH && MKSX + VMW <= VOW && MKVY >= MKCY + 4 * VMH && MKHY >= MKVY + 3 * VMH && MKHY + 2 * VMH <= VOH, "版の目印と Haas の応答は右余白の空きに収める");
+static const uint32_t kHaasColor[5] = {0xFF101010, 0xFF00FF00, 0xFFFF0000, 0xFFFFFF00, 0xFFFF00FF}; // まだ無し 黒 / 渡せた 緑 / 未起動 赤 / 拒否 黄 / 起動失敗 紫
+enum { MKIY = MKHY + 2 * VMH }; // 1344。Haas の音声入力の使用状況は、応答のすぐ下の1枚
+_Static_assert(MKIY == 1344 && MKIY + VMH <= VOH, "音声入力の使用状況は右余白の空きに収める");
+static const uint32_t kInputColor[4] = {0xFF101010, 0xFF00FFFF, 0xFFFFFFFF, 0xFFFF0000}; // MKHaasInput の値の順。不明 黒 / 使用中 水色 / 未使用 白 / 未起動 赤
 static const uint32_t kMargin = 0xFF0B0D10, kBlank = 0xFF1A1D22;
 static const uint32_t kMarker[8] = {0xFF00FFFF, 0xFFFF00FF, 0xFFFFFF00, 0xFF00FF00, 0xFF0000FF, 0xFFFF0000, 0xFFFFFFFF, 0xFF00FFFF};
 static const uint32_t kRoleColor[4] = {0, 0xFFFF0000, 0xFF00FF00, 0xFF0000FF}; // Rex 赤, Web 緑, Claude 青
@@ -49,10 +58,14 @@ static void MKBlock(uint32_t *dst, int x0, int y0, uint32_t c) {
 // 縦画像(BGRA)を右90度回転し x=292..2267 へ等倍配置。role が 1..3 の時だけ右の帯と、その下の対応表示を描く。
 // 対応表示は上から 黄 / 登録済みの役割 (mask の bit0 Rex=赤, bit1 Chrome=緑, bit2 Claude=青) / 短いスクロール (可=水色, 不可=赤紫) / 黄。
 // 版の目印は役割・鼓動・登録・短いスクロールに関係なく、出力には必ず描く。以前の帯と対応表示の位置と色は変えない。
-static void VPCompose(const uint32_t *src, uint32_t *dst, int role, int beat, int mask, BOOL flow) {
+// Haas の応答も必ず描く。切替中に消すと、iPad には白から黒への反転 (新しい応答) に見えてしまう。
+// haas = 結果 (0〜4) * 2 + 反転 (0 黒, 1 白)。0 が初期の黒 / 黒。
+static void VPCompose(const uint32_t *src, uint32_t *dst, int role, int beat, int mask, BOOL flow, int haas) {
     for (size_t i = 0; i < (size_t)VOW * VOH; i++) dst[i] = kMargin;
     for (int b = 0; b < 8; b++) MKBlock(dst, VMX, VMY + b * VMH, kMarker[b]);
     for (int b = 0; b < 3; b++) MKBlock(dst, MKSX, MKVY + b * VMH, kVersionMark[b]);
+    MKBlock(dst, MKSX, MKHY, haas & 1 ? 0xFFFFFFFF : 0xFF101010);
+    MKBlock(dst, MKSX, MKHY + VMH, kHaasColor[haas >= 0 && haas < 10 ? haas / 2 : 0]);
     if (role >= 1 && role <= 3) {
         const uint32_t s[5] = {0xFFFF00FF, 0xFF00FFFF, kRoleColor[role], beat & 1 ? 0xFF101010 : 0xFFFFFFFF, 0xFF00FFFF};
         for (int b = 0; b < 5; b++) MKBlock(dst, MKSX, VMY + b * VMH, s[b]);
@@ -76,7 +89,8 @@ static CGColorSpaceRef VPSRGB(void) {
     dispatch_once(&o, ^{ s = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); });
     return s;
 }
-static CGImageRef VPComposeImage(CGImageRef img, CGColorSpaceRef outSpace, int role, int beat, int mask, BOOL flow) CF_RETURNS_RETAINED {
+// input = Haas の音声入力の使用状況 (MKHaasInput の値)。帯と同じく role が 1..3 の時だけ描く。負なら描かず、知らない値は不明とする。
+static CGImageRef VPComposeInput(CGImageRef img, CGColorSpaceRef outSpace, int role, int beat, int mask, BOOL flow, int haas, int input) CF_RETURNS_RETAINED {
     uint32_t *src = NULL, *dst = malloc((size_t)VOW * VOH * 4);
     if (!dst) return NULL;
     if (img) {
@@ -91,11 +105,15 @@ static CGImageRef VPComposeImage(CGImageRef img, CGColorSpaceRef outSpace, int r
         CGContextDrawImage(c, CGRectMake(0, 0, VPW, VPH), img);
         CGContextRelease(c);
     }
-    VPCompose(src, dst, role, beat, mask, flow); free(src);
+    VPCompose(src, dst, role, beat, mask, flow, haas); free(src);
+    if (role >= 1 && role <= 3 && input >= 0) MKBlock(dst, MKSX, MKIY, kInputColor[input <= 3 ? input : 0]);
     CGDataProviderRef p = CGDataProviderCreateWithData(NULL, dst, (size_t)VOW * VOH * 4, VPFree);
     CGImageRef r = CGImageCreate(VOW, VOH, 8, 32, VOW * 4, outSpace ?: VPSRGB(), kBGRA, p, NULL, false, kCGRenderingIntentDefault);
     CGDataProviderRelease(p);
     return r;
+}
+static CGImageRef VPComposeImage(CGImageRef img, CGColorSpaceRef outSpace, int role, int beat, int mask, BOOL flow, int haas) CF_RETURNS_RETAINED { // 音声入力の使用状況を描かない
+    return VPComposeInput(img, outSpace, role, beat, mask, flow, haas, -1);
 }
 
 #pragma mark - 画面・許可・安全確認 (読み取りだけ。gXxx はテストで差し替える)
@@ -147,6 +165,7 @@ static NSArray<NSScreen *> *(*gScreens)(void) = MKRealScreens;
 static MKFacts (*gFacts)(NSScreen *) = MKRealFacts;
 static BOOL (*gSC)(void) = MKRealSC, (*gAX)(void) = MKRealAX;       // 確認だけ。ダイアログは出さない
 static void (*gAskSC)(void) = MKAskSC, (*gAskAX)(void) = MKAskAX;   // 「許可する」を押した時だけ呼ぶ
+static int (*gInput)(void) = MKHaasInput;                           // メインスレッドから、操作を受け付けている間だけ呼ぶ
 
 // 画面の使える範囲に全体が収まっていれば動かさない。はみ出すか別の画面なら中央へ。入りきらない時は題名と左端を優先する
 static NSPoint MKPanelOrigin(NSRect w, NSRect vis) {
@@ -218,6 +237,9 @@ static BOOL MKPointAction(NSString *a) {
     });
     return a && [all containsObject:a];
 }
+// iPadのキー。x = 1 左 2 下 3 上 4 右 5 Backspace 6 ForwardDelete 7 Return 8 Esc 9 Tab 10 Haas切替 11 Haas取消。y は位置ではなく、決まった値 (1446) だけ
+enum { MKPadHaas = 10, MKPadLast = 11, MKPadY = 0x5A6 };
+static BOOL MKPadAction(NSString *a, int x, int y) { return [a isEqual:@"padKey"] && x >= 1 && x <= MKPadLast && y == MKPadY; }
 
 // Hub が最後のスクロールの要約を出せる時だけ読む (任意の - (NSString *)scrollStatus)。余白に収まる長さの1行へ整える。
 static NSString *MKScrollText(id hub) {
@@ -250,7 +272,7 @@ typedef NS_ENUM(NSInteger, MKState) { MKIdle, MKPreparing, MKLive };
 @property (nonatomic, readonly) BOOL controlOn, armed, cleaning;
 @property (nonatomic, readonly) NSUInteger downCount, packetCount; // 今の受付で届いたキーと有効な命令の数。中身は持たない
 @property (nonatomic, readonly) NSString *scrollText;
-@property (nonatomic) double limit, residueDelay;
+@property (nonatomic) double limit, residueDelay, haasHold;
 @property (nonatomic) NSColorSpace *outSpace;
 @property (nonatomic, copy) BOOL (^openView)(MKRequest *);
 @property (nonatomic, copy) void (^closeView)(void);
@@ -264,11 +286,15 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
 @implementation MKSession {
     MKHub *_hub, *_lister; MKLink *_link; VPDisplay *_engine; CGDirectDisplayID _virtualID;
     NSUInteger _gen, _watch; dispatch_queue_t _q; CGImageRef _last; BOOL _busy, _dirty;
+    int _haas, _haasDue, _haasOld; // 今の応答の表示 (VPCompose と同じ値)、結果待ちの数、受付を閉じる前から待っていて表示しない数
+    NSMutableArray<NSNumber *> *_haasShow; // 見せている結果と、その後に見せる結果
+    int _input; // Haas の音声入力の使用状況 (MKHaasInput の値)。受付を閉じたら 0 不明へ戻す
     int _beat, _firstBeat; double _deadline, _tHub; NSTimer *_second, *_pulse; id _activity; NSString *_linkNote;
 }
 - (instancetype)init {
     if ((self = [super init])) {
         _limit = 14400; _residueDelay = 3; _firstBeat = -1; _lister = [MKHub new];
+        _haasHold = 0.4; // 鼓動と同じ間隔
         _q = dispatch_queue_create("mk.render", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0));
     }
     return self;
@@ -295,7 +321,7 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
     if (_state != MKIdle) return;
     NSString *p = [self problem:r];
     if (p) { _message = p; [self changed]; return; }
-    _request = r; _role = r.role; _state = MKPreparing; _quality = nil; _beat = 0; _firstBeat = -1; _armed = NO; _linkNote = nil;
+    _request = r; _role = r.role; _state = MKPreparing; _quality = nil; _beat = _haas = 0; _firstBeat = -1; _armed = NO; _linkNote = nil;
     _tHub = CACurrentMediaTime(); _deadline = _tHub + _limit; _remaining = _limit;
     NSUInteger g = ++_gen; __weak typeof(self) w = self;
     if (!gHeadless) {
@@ -334,7 +360,9 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
     _state = MKPreparing; _tHub = CACurrentMediaTime(); _quality = nil;
     _message = [NSString stringWithFormat:@"%@の映像を待っています…", kRoleName[_role]];
     [self queue]; [self changed];
-    _hub = [MKHub new];
+    _hub = [MKHub new]; _haasDue = _haasOld = 0;
+    id<MKHaasHub> h = (id<MKHaasHub>)_hub; // 必ず後から処理する。input の途中で呼ばれても、YES を受け取った後になる
+    if ([h respondsToSelector:@selector(setHaasReply:)]) h.haasReply = ^(int code) { dispatch_async(dispatch_get_main_queue(), ^{ MKSession *S = w; if (S && S->_gen == g) [S haasDone:code]; }); };
     [_hub begin:_request.choices[@(_role)] screen:s frame:^(CGImageRef i, NSString *q) {
         CGImageRetain(i); MKMain(^{ MKSession *S = w; if (S && S->_gen == g) [S accept:i quality:q]; CGImageRelease(i); });
     } error:^(NSString *m) {
@@ -359,16 +387,20 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
 - (int)stripRole { return _link && _state == MKLive && _last ? _role : 0; } // 帯を出してよい時だけ役割を返す
 - (int)stripMask { int m = 0; for (int r = 1; r <= 3; r++) if (_request.choices[@(r)]) m |= 1 << (r - 1); return m; } // 開始時に登録した役割
 - (BOOL)stripFlow { id<MKFlowLink> l = (id<MKFlowLink>)_link; return [l respondsToSelector:@selector(flowAvailable)] && l.flowAvailable; }
-- (void)heartbeat { _beat ^= 1; if (self.stripRole) [self queue]; }
+- (void)heartbeat { // 0.4秒ごと。操作を受け付けている間は、2回に1回 Haas の音声入力の使用状況も読む
+    _beat ^= 1; if (!self.stripRole) return;
+    if (_armed && !_beat) _input = gInput();
+    [self queue];
+}
 - (void)queue { _dirty = YES; [self pump]; }
 - (void)pump { // 最新の1枚だけを処理し、遅れた分は捨てる
     if (!_dirty || _busy || _state == MKIdle) return;
     _dirty = NO;
     if (!_request.transport) { if (_onImage) _onImage(_last); return; }
-    _busy = YES; NSUInteger g = _gen; NSColorSpace *cs = _outSpace; int role = self.stripRole, beat = _beat, mask = self.stripMask; BOOL flow = self.stripFlow;
+    _busy = YES; NSUInteger g = _gen; NSColorSpace *cs = _outSpace; int role = self.stripRole, beat = _beat, mask = self.stripMask, haas = _haas, input = _input; BOOL flow = self.stripFlow;
     CGImageRef i = CGImageRetain(_last);
     dispatch_async(_q, ^{
-        CGImageRef r = VPComposeImage(i, cs.CGColorSpace, role, beat, mask, flow); CGImageRelease(i);
+        CGImageRef r = VPComposeInput(i, cs.CGColorSpace, role, beat, mask, flow, haas, input); CGImageRelease(i);
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_busy = NO;
             if (g == self->_gen && self->_state != MKIdle) {
@@ -390,7 +422,7 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
 - (NSUInteger)downCount { return _link.downCount; }
 - (NSUInteger)packetCount { return _link.packetCount; }
 - (NSString *)scrollText { return MKScrollText(_hub); }
-- (void)disarm { _armed = NO; _firstBeat = -1; [_link setRole:0]; }
+- (void)disarm { _armed = NO; _firstBeat = -1; _input = 0; [_link setRole:0]; _haasOld += _haasDue; _haasDue = 0; _haasShow = [NSMutableArray new]; }
 - (void)openLink {
     if (_link) return;
     MKLink *l = [MKLink new]; __weak typeof(self) w = self; __weak MKLink *wl = l;
@@ -411,11 +443,30 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
     if (_state != MKLive || !_armed) return;
     NSUInteger r = [@[@"rex", @"web", @"claude"] indexOfObject:a];
     if (r != NSNotFound) { dispatch_async(dispatch_get_main_queue(), ^{ MKSession *S = w; if (S && S->_gen == g && S->_armed) [S switchTo:(int)r + 1]; }); return; }
-    BOOL text = MKTextOK(a, x, y); // 本文は Hub へ渡すだけで、保存も記録も表示もしない
-    if (!text && (!MKPointAction(a) || x < 0 || y < 0 || x >= VPW || y >= VPH)) return;
+    BOOL text = MKTextOK(a, x, y), pad = MKPadAction(a, x, y); // 本文は Hub へ渡すだけで、保存も記録も表示もしない
+    if (!text && !pad && (!MKPointAction(a) || x < 0 || y < 0 || x >= VPW || y >= VPH)) return;
     BOOL done = [_hub input:a x:x y:y]; if (_state != MKLive) return;
-    NSString *m = done ? [self liveText] : text ? @"文字を入力できませんでした。入力欄を選んでから送り直してください。" : @"その位置は操作できないため、何もしませんでした。";
+    if (pad && x >= MKPadHaas) { if (!done) { [self showHaas:3]; return; } _haasDue++; } // 断られたらHubからの結果は来ないので、ここで拒否を出す
+    NSString *m = done ? [self liveText] : text ? @"文字を入力できませんでした。入力欄を選んでから送り直してください。" : pad ? @"キーを送れませんでした。表示中のウィンドウを前面にしてから押し直してください。" : @"その位置は操作できないため、何もしませんでした。";
     if (![m isEqual:_message]) { _message = m; [self changed]; }
+}
+- (void)haasDone:(int)code { // 結果は受け付けた順に1つずつ。待っていない結果と知らない値は出さない
+    if (_haasOld) { _haasOld--; return; }
+    if (!_haasDue) return;
+    _haasDue--; if (code >= 1 && code <= 4) [self showHaas:code];
+}
+// 応答は1つずつ、haasHold 秒は見せる。続けて2回反転すると元の色へ戻り、iPad には応答が無かったように見えるため。
+// (Hub は、待っている切替がある時に取消が来ると、取消を断り、同時に切替へも拒否を返す)
+- (void)showHaas:(int)code { [_haasShow addObject:@(code)]; if (_haasShow.count == 1) [self turnHaas]; } // 先頭が今見せているもの
+- (void)turnHaas { // 応答ごとに白黒を反転し、続けて同じ結果でも iPad が見分けられるようにする
+    NSString *const say[5] = {nil, @"Haasへ操作を渡しました。録音できたかは、Haasの表示で確かめてください。", @"Haasが起動していません。このMacで起動してから、もう一度押してください。",
+        @"Haasを操作できませんでした。少し待ち、表示中のウィンドウを前面にしてから押し直してください。", @"Haasへの操作を始められませんでした。このMacでHaasを確かめてください。"};
+    int code = _haasShow[0].intValue; NSMutableArray *mine = _haasShow; __weak typeof(self) w = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_haasHold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        MKSession *S = w; if (!S || S->_haasShow != mine) return; // 受付を閉じたか切り替えた後
+        [mine removeObjectAtIndex:0]; if (mine.count) [S turnHaas];
+    });
+    _haas = code * 2 + !(_haas & 1); _message = say[code]; [self queue]; [self changed];
 }
 - (void)switchTo:(int)r {
     if (_state != MKLive || r == _role) return;
@@ -561,6 +612,7 @@ enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。
 @property (nonatomic) NSTextField *leftLabel, *statusLabel;
 @property (nonatomic, readonly) NSTextField *receiver; // 操作パネル側の受信状況
 @property (nonatomic, readonly) NSTextField *registered; // 登録済みと未登録の役割
+@property (nonatomic, readonly) NSTextField *keysHelp;   // iPadのキーと Haas の説明
 @property (nonatomic, readonly) NSArray<NSPopUpButton *> *windows;
 @property (nonatomic, readonly) NSPopUpButton *outputs, *sources;
 @property (nonatomic, readonly) NSButton *goButton, *previewButton, *stopButton, *controlBox, *askSC, *askAX;
@@ -626,7 +678,9 @@ enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。
     // 画面
     _outputs = [self popup:@selector(picked:)]; _sources = [self popup:@selector(picked:)];
     _controlBox = [NSButton checkboxWithTitle:@"iPadからの操作を受け付ける" target:self action:@selector(toggleControl:)]; _controlBox.state = NSControlStateValueOn;
-    NSBox *scr = MKCard(@[MKLabel(@"画面", 13, NSFontWeightSemibold, nil), [self field:@"iPadへの出力" view:_outputs], [self field:@"窓を置く画面" view:_sources], _controlBox], kCardW);
+    _keysHelp = MKLabel(@"iPadの矢印、Backspace、Returnなどのキーは、表示中のウィンドウへ届きます。Haasの録音の切替と取消は、このMacでHaasを起動しておくと使えます。", 11, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    _keysHelp.preferredMaxLayoutWidth = kCardW - 32; [_keysHelp.widthAnchor constraintEqualToConstant:kCardW - 32].active = YES;
+    NSBox *scr = MKCard(@[MKLabel(@"画面", 13, NSFontWeightSemibold, nil), [self field:@"iPadへの出力" view:_outputs], [self field:@"窓を置く画面" view:_sources], _controlBox, _keysHelp], kCardW);
     // 実行
     _roles = [NSSegmentedControl segmentedControlWithLabels:@[kRoleName[1], kRoleName[2], kRoleName[3]] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(pickRole:)];
     _roles.selectedSegment = 0; _roles.controlSize = NSControlSizeLarge; _roles.segmentDistribution = NSSegmentDistributionFillEqually;
@@ -724,7 +778,7 @@ enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。
         _leftLabel = MKLabel(@"", 16, NSFontWeightRegular, C(0xB9C3CE)); _leftLabel.frame = NSMakeRect(24, 116, 244, 160); [c addSubview:_leftLabel];
         _statusLabel = MKLabel(@"", 16, NSFontWeightRegular, NSColor.whiteColor); _statusLabel.frame = NSMakeRect(24, 284, 244, 216); _statusLabel.cell.truncatesLastVisibleLine = YES; [c addSubview:_statusLabel];
         _output.contentView = c;
-        CGImageRef b = VPComposeImage(NULL, _output.colorSpace.CGColorSpace, 0, 0, 0, NO); [_surface show:b exact:YES]; CGImageRelease(b);
+        CGImageRef b = VPComposeImage(NULL, _output.colorSpace.CGColorSpace, 0, 0, 0, NO, 0); [_surface show:b exact:YES]; CGImageRelease(b);
     } else {
         NSRect vis = (_panel.screen ?: NSScreen.mainScreen).visibleFrame, p = _panel.frame; double a = (double)VPW / VPH;
         double h = MIN(vis.size.height * 0.85, VPH / 2.), wd = MIN(h * a, vis.size.width * 0.8), x = NSMaxX(p) + 16; h = wd / a;

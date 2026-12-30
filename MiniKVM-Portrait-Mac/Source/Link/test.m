@@ -111,7 +111,7 @@ static void EachSingleChange(NSString *keys, void (^body)(NSString *changed)) {
 
 static void TestVectors(NSString *path) {
     NSDictionary *v = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] options:0 error:nil];
-    CHECK([v[@"valid"] count] == 14 && [v[@"reject"] count] == 15 && [v[@"acceptDuringTransition"] count] == 2);
+    CHECK([v[@"valid"] count] == 14 && [v[@"reject"] count] == 26 && [v[@"acceptDuringTransition"] count] == 2);
     CHECK([v[@"text"] count] == 1);
     int gaps = 0;
     MKLink *link = NewLink();
@@ -194,7 +194,7 @@ static void TestRoundTrip(void) {
     [link stop];
 }
 
-// Parser alone, all 13 opcodes and 3 roles: the packet is read back, and no single changed key gets through.
+// Parser alone, all 14 opcodes and 3 roles: the packet is read back, and no single changed key gets through.
 static int Feed(MKLinkParser *parser, const int *keys, MKLinkPacket *packet) {
     static double t = 0;
     int hits = 0;
@@ -208,10 +208,10 @@ static int Feed(MKLinkParser *parser, const int *keys, MKLinkPacket *packet) {
 static void TestEveryChange(void) {
     MKLinkParser *parser = [MKLinkParser new];
     long packets = 0, changes = 0;
-    for (int op = 0; op <= 12; op++) for (int role = 1; role <= 3; role++) {
-        BOOL text = op >= 10, point = op < 6;
-        int maxX = text ? 4095 : point ? 1439 : 0, maxY = text ? 4095 : point ? 1975 : 0;
-        for (int x = 0; x <= maxX; x += text ? 273 : 131) for (int y = 0; y <= maxY; y += text ? 273 : 179) {
+    for (int op = 0; op <= 13; op++) for (int role = 1; role <= 3; role++) {
+        BOOL pad = op == 13, text = op >= 10 && !pad, point = op < 6;
+        int maxX = pad ? 11 : text ? 4095 : point ? 1439 : 0, maxY = pad ? 1446 : text ? 4095 : point ? 1975 : 0;
+        for (int x = pad ? 1 : 0; x <= maxX; x += pad ? 1 : text ? 273 : 131) for (int y = pad ? 1446 : 0; y <= maxY; y += text ? 273 : 179) {
             int keys[10] = { MKLinkPrefix, op, role, x >> 8, x >> 4 & 15, x & 15, y >> 8, y >> 4 & 15, y & 15 };
             keys[9] = ReferenceCheck(keys + 1);
             MKLinkPacket p = { -1, -1, -1, -1, 0 };
@@ -230,6 +230,90 @@ static void TestEveryChange(void) {
         }
     }
     printf("Single changes: %ld packets, %ld changed copies\n", packets, changes);
+}
+
+// Pad keys: opcode 13, x = 1..11, y = 1446.
+static void TestPadKeys(NSString *path) {
+    NSDictionary *v = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] options:0 error:nil];
+    CHECK([v[@"padKey"] count] == 16);
+    NSString *got;
+    MKLink *link = NewLink();
+    [link start:Record];
+    for (NSDictionary *d in v[@"padKey"]) {
+        int role = [d[@"role"] intValue], x = [d[@"x"] intValue];
+        NSString *keys = d[@"keys"], *want = [NSString stringWithFormat:@"padKey %d 1446", x];
+        CHECK([d[@"action"] isEqual:@"padKey"] && [d[@"op"] intValue] == 13 && [d[@"y"] intValue] == 1446);
+        CHECK([MKLinkEncode(13, role, x, 1446) isEqual:keys] && CheckIsRight(keys), @"%@", keys);
+        for (int shown = 0; shown <= 3; shown++) { // only the shown role, never during a transition
+            [link setRole:shown]; Type(keys);
+            got = Take(); CHECK([got isEqual:shown == role ? want : @""], @"%@ on %d gave %@", keys, shown, got);
+        }
+        EachSingleChange(keys, ^(NSString *changed) {
+            [link setRole:role]; Type(changed);
+            NSString *bad = Take(); CHECK(bad.length == 0, @"%@ changed to %@ gave %@", keys, changed, bad);
+        });
+        for (NSUInteger i = 0; i < keys.length; i++) {
+            [link setRole:role];
+            Type([keys stringByReplacingCharactersInRange:NSMakeRange(i, 1) withString:@""]);
+            got = Take(); CHECK(got.length == 0, @"%@ drop %lu gave %@", keys, i, got);
+            if (i + 1 == keys.length) continue;
+            NSString *a = [keys substringWithRange:NSMakeRange(i, 1)], *b = [keys substringWithRange:NSMakeRange(i + 1, 1)];
+            if ([a isEqual:b]) continue;
+            // No known limit here: yLo and the check swapped changes y, which has one legal value.
+            Type([keys stringByReplacingCharactersInRange:NSMakeRange(i, 2) withString:[b stringByAppendingString:a]]);
+            got = Take(); CHECK(got.length == 0, @"%@ swap %lu gave %@", keys, i, got);
+        }
+        // Auto repeat of every key is still one action, and nothing follows by itself.
+        [link setRole:role];
+        for (NSUInteger i = 0; i < keys.length; i++) {
+            int key = MKLinkKeyForLetter([keys characterAtIndex:i]);
+            for (int n = 0; n < 3; n++) { sNow += 0.01; Send(kEventHotKeyPressed, key, Base(), sNow); }
+            Send(kEventHotKeyReleased, key, Base(), sNow);
+        }
+        Type([keys substringFromIndex:1]);
+        got = Take(); CHECK([got isEqual:want], @"%@ repeated gave %@", keys, got);
+        Type(keys); Type(keys); // two presses are two actions
+        got = Take(); CHECK([got isEqual:([NSString stringWithFormat:@"%@|%@", want, want])], @"%@ twice gave %@", keys, got);
+    }
+
+    // Every x and y with a correct check: 33 packets are legal and no other.
+    MKLinkParser *parser = [MKLinkParser new];
+    int legal = 0;
+    for (int role = 0; role <= 15; role++) for (int i = 0; i < 4096 + 14 * 4096; i++) {
+        int x = i < 4096 ? i : i / 4096 - 1, y = i < 4096 ? 1446 : i % 4096;
+        if (role > 3 && i % 7) continue; // the role alone refuses these
+        int keys[10] = { MKLinkPrefix, 13, role, x >> 8, x >> 4 & 15, x & 15, y >> 8, y >> 4 & 15, y & 15 };
+        keys[9] = ReferenceCheck(keys + 1);
+        BOOL want = role >= 1 && role <= 3 && x >= 1 && x <= 11 && y == 1446;
+        MKLinkPacket p = { -1, -1, -1, -1, 0 };
+        CHECK(Feed(parser, keys, &p) == want && (MKLinkEncode(13, role, x, y) != nil) == want, @"role %d %d %d", role, x, y);
+        CHECK(want ? p.op == 13 && p.role == role && p.x == x && p.y == y : p.op == -1, @"role %d %d %d", role, x, y);
+        legal += want && i < 4096;
+    }
+    CHECK(legal == 33, @"%d", legal);
+    CHECK([MKLinkActionName(13) isEqual:@"padKey"] && !MKLinkActionName(10) && !MKLinkActionName(12) && !MKLinkActionName(14) && !MKLinkActionName(15));
+    CHECK(!MKLinkEncode(13, 1, -1, 1446) && !MKLinkEncode(13, 1, 4096 + 5, 1446) && !MKLinkEncode(13, 1, 5, 4096 + 1446));
+
+    // Same limits as the other packets.
+    NSString *back = MKLinkEncode(13, 1, 5, 1446), *want = @"padKey 5 1446";
+    [link setRole:1];
+    TypeWithStep(back, 1.7 / 9); CHECK([Take() isEqual:want], @"1700 ms");
+    TypeWithStep(back, 1.701 / 9); CHECK(Take().length == 0, @"1701 ms");
+    double typed = sNow; sNow += 0.5; [link setRole:1];
+    for (NSUInteger i = 0; i < back.length; i++) {
+        int key = MKLinkKeyForLetter([back characterAtIndex:i]);
+        Send(kEventHotKeyPressed, key, Base(), typed + 0.01 * i); Send(kEventHotKeyReleased, key, Base(), typed + 0.01 * i);
+    }
+    CHECK(Take().length == 0, @"aimed at the previous screen");
+    Type([@"QVBAAG" stringByAppendingString:kTap]); Type(back); Type(MKLinkEncodeFlow(1, 0, 0, 0)); Type(MKLinkEncode(9, 1, 0, 0));
+    got = Take(); CHECK([got isEqual:@"tap 0 0|padKey 5 1446|flow0 45 61|stop 0 0"], @"mixed with the older packets gave %@", got);
+    [link stop]; Type(back); CHECK(Take().length == 0, @"after stop");
+
+    // Without the optional C key as well.
+    link = NewLink(); sFailAt = 17;
+    CHECK([link start:Record] && !link.flowAvailable); [link setRole:1];
+    Type(back); CHECK([Take() isEqual:want]); [link stop];
+    CHECK(sLive == 0 && sHandlers == 0 && sBadDrop == 0);
 }
 
 // Text transfers. Synthetic strings only.
@@ -319,7 +403,7 @@ static void TestText(void) {
     printf("Text: %ld damaged transfers\n", damaged);
 
     // Anything else in the middle ends the transfer, even when it is itself refused.
-    for (NSUInteger at = 1; at < f.count; at++) for (int what = 0; what < 19; what++) {
+    for (NSUInteger at = 1; at < f.count; at++) for (int what = 0; what < 21; what++) {
         [link setRole:1];
         CHECK(Deliver([f subarrayWithRange:NSMakeRange(0, at)], 0.02).length == 0);
         NSString *want = @"";
@@ -335,7 +419,9 @@ static void TestText(void) {
         else if (what == 15) { [link stop]; CHECK([link start:Record]); [link setRole:1]; }
         else if (what == 16) Type(@"C"); // a scroll that never completes
         else if (what == 17) { Type(MKLinkEncodeFlow(1, 0, 0, 0)); want = @"flow0 45 61"; }
-        else Type(MKLinkEncodeFlow(2, 0, 0, 0));
+        else if (what == 18) Type(MKLinkEncodeFlow(2, 0, 0, 0));
+        else if (what == 19) { Type(MKLinkEncode(13, 1, 7, 1446)); want = @"padKey 7 1446"; }
+        else Type(MKLinkEncode(13, 2, 7, 1446));
         got = Deliver([f subarrayWithRange:NSMakeRange(at, f.count - at)], 0.02);
         CHECK([got isEqual:want], @"interruption %d at %lu gave %@", what, at, got);
     }
@@ -718,6 +804,7 @@ int main(int argc, const char **argv) {
         TestVectors(@(argv[1]));
         TestRoundTrip();
         TestEveryChange();
+        TestPadKeys(@(argv[1]));
         TestText();
         TestKeysAndRepeats();
         TestTiming();

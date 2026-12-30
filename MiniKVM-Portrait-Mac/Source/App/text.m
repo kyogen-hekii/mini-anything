@@ -49,6 +49,7 @@ static NSString *Nothing(void) { return nil; }
 static NSArray<NSNumber *> *NoLab(void) { return @[]; }
 static BOOL Yes(void) { return YES; }
 static void NoAsk(void) { abort(); }
+static int NoInput(void) { return 0; } // never looks at the real Haas process
 
 // ---- Helpers ----
 static void Spin(double s) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; }
@@ -78,7 +79,7 @@ static NSString *Assemble(NSString *body, int role) {
 
 int main(void) {
     @autoreleasepool {
-        gHeadless = YES; gEnv = gSupport = Nothing; gLab = NoLab; gScreens = Screens; gFacts = Facts; gSC = gAX = Yes; gAskSC = gAskAX = NoAsk;
+        gHeadless = YES; gEnv = gSupport = Nothing; gLab = NoLab; gScreens = Screens; gFacts = Facts; gSC = gAX = Yes; gAskSC = gAskAX = NoAsk; gInput = NoInput;
         gHubs = [NSMutableArray new]; gChoices = @[Choice(1, @"a.rex"), Choice(2, @"a.web"), Choice(3, @"a.claude")];
 
         // Validation
@@ -121,6 +122,8 @@ int main(void) {
         CHECK(rex->_in.count == 1, "ordinary actions keep their bounds");
         [rex->_in removeAllObjects]; Send(@"flow15", 1395, 1914); Send(@"flow16", 45, 61); Send(@"flow07", 45, 61); Send(@"flow", 45, 61);
         CHECK([rex->_in isEqual:(@[@[@"flow15", @1395, @1914]])], "only exact short scroll names pass, on a Link without flowAvailable too");
+        [rex->_in removeAllObjects]; Send(@"padKey", 5, 1446); Send(T(@"padKey"), 0, 0); Send(T(@"padKey"), 5, 1446); Send(@"padKey", 5, 0); Send(@"padKey", 0, 1446);
+        CHECK([rex->_in isEqual:(@[@[@"padKey", @5, @1446], @[T(@"padKey"), @0, @0]])], "a pad key is not text, and text is not a pad key");
 
         // Role change: the old Hub gets nothing more, the new one only after arming
         [rex->_in removeAllObjects]; Send(@"web", 0, 0); Spin(0.02);

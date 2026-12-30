@@ -42,6 +42,25 @@ static void StubPost(pid_t pid, CGEventRef e) { gPosts++; gPostPid = pid; }
 static CGEventFlags StubFlags(CGEventSourceStateID s) { return s == kCGEventSourceStateHIDSystemState ? gHID : gSession; }
 static CFTypeRef StubSource(void) { return CFRetain(kCFBooleanTrue); }
 
+// Stands in for NSTask in all of Hub.m, so no process is ever started.
+@interface StubTask : NSObject
+@property (copy) NSURL *executableURL;
+@property (copy) NSArray<NSString *> *arguments;
+@property (strong) id standardInput, standardOutput, standardError;
+@property (getter=isRunning) BOOL running;
+- (BOOL)launchAndReturnError:(NSError **)error;
+@end
+static NSMutableArray<StubTask *> *gTasks; // launched ones
+static BOOL gLaunchFails;
+@implementation StubTask
+- (BOOL)launchAndReturnError:(NSError **)error {
+    if (gLaunchFails) return NO;
+    [gTasks addObject:self];
+    return _running = YES;
+}
+@end
+
+#define NSTask StubTask
 #define AXUIElementCopyAttributeValue StubCopy
 #define AXUIElementSetMessagingTimeout(e, t) ((void)0)
 #define AXUIElementSetAttributeValue(e, k, v) StubChange()
@@ -66,9 +85,11 @@ static id Element(int n) { return CFBridgingRelease(AXUIElementCreateApplication
 // Real MKWorld checks over the fake tree.
 @interface TreeWorld : MKWorld
 @property int focusValue;
+@property NSArray *haasList;
 @end
 @implementation TreeWorld
 - (int)focus { return _focusValue; }
+- (NSArray<NSRunningApplication *> *)haasApps { return _haasList; }
 @end
 
 // 0 app, 1 target window, 2 text field, 3 child of the window, 4 another window
@@ -105,8 +126,15 @@ static BOOL Refused(int node, NSString *key, id value) { // one change to a good
 @property id field;
 @property NSMutableArray *events;
 @property (copy) void (^onPost)(NSUInteger count);
+@property BOOL secret, busy; // a key would reach something protected; the last Haas request is still running
+@property int haasCode;
+@property NSMutableArray<NSNumber *> *asked; // Haas requests that got through, YES for cancel
 @end
 @implementation FakeWorld
+- (BOOL)keyable { return !_secret; }
+- (NSArray<NSRunningApplication *> *)haasApps { return @[]; }
+- (BOOL)haasBusy { return _busy; }
+- (int)haas:(BOOL)cancel { if (!_asked) _asked = [NSMutableArray array]; [_asked addObject:@(cancel)]; return _haasCode; }
 - (instancetype)init {
     if ((self = [super init])) { _now = CGRectMake(50, 60, 900, 700); _focusValue = 1; _field = @"field"; _events = [NSMutableArray array]; }
     return self;
@@ -171,6 +199,353 @@ static NSString *Typed(FakeWorld *w) {
 }
 static NSString *Repeat(NSString *s, int n) { return [@"" stringByPaddingToLength:s.length * n withString:s startingAtIndex:0]; }
 static NSString *Scalar(UTF32Char c) { return [[NSString alloc] initWithBytes:&c length:4 encoding:NSUTF32LittleEndianStringEncoding]; }
+
+// ---- pad keys
+static BOOL Pad(MKHub *h, int x) { return [h input:@"padKey" x:x y:1446]; }
+
+// "123 125" for exactly one plain down and up of each key with the flags a keyboard gives it, nil for anything else.
+static NSString *Struck(FakeWorld *w) {
+    NSMutableArray *all = [NSMutableArray array];
+    if (w.events.count % 2) return nil;
+    for (NSUInteger i = 0; i < w.events.count; i++) {
+        CGEventRef e = (__bridge CGEventRef)w.events[i];
+        int64_t code = CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
+        uint64_t want = code >= 123 && code <= 126 ? 0xA00000 : code == 117 ? 0x800000 : 0; // keypad + fn, fn, none
+        if (CGEventGetType(e) != (i % 2 ? kCGEventKeyUp : kCGEventKeyDown) || (CGEventGetFlags(e) & 0xFFFF0000) != want ||
+            CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat)) return nil;
+        if (i % 2 == 0) [all addObject:@(code).stringValue];
+        else if (![all.lastObject isEqual:@(code).stringValue]) return nil;
+    }
+    return [all componentsJoinedByString:@" "];
+}
+
+// A live hub whose slow health timer is off, so the pad's own check alone must notice trouble.
+static MKHub *Quiet(FakeWorld *w) { MKHub *h = Live(w); [[h valueForKey:@"_health"] invalidate]; return h; }
+
+static NSArray<NSString *> *Troubles(void) { return @[@"focus elsewhere", @"system dialog", @"protected", @"locked", @"moved", @"closed"]; }
+static void Trouble(FakeWorld *w, NSUInteger i, BOOL on) {
+    static CGRect was;
+    if (i == 0) w.focusValue = on ? 0 : 1;
+    if (i == 1) w.focusValue = on ? -1 : 1;
+    if (i == 2) w.secret = on;
+    if (i == 3) w.block = on ? @"lock" : nil;
+    if (i == 4) { if (on) was = w.now; w.now = on ? CGRectOffset(was, 30, 0) : was; }
+    if (i == 5) w.gone = on;
+}
+
+static void TestPad(void) {
+    FakeWorld *w = [FakeWorld new];
+    w.field = nil; // as in Rex: no ordinary text field anywhere in this test
+    MKHub *h = Begin(w);
+    CHECK(!Pad(h, 1), "pad: refused before live");
+    Spin(0.7);
+    [[h valueForKey:@"_health"] invalidate];
+    __block int replies = 0;
+    h.haasReply = ^(int code) { replies++; };
+    int raises = w.raises, looks = w.looks;
+    static const int codes[9] = { 123, 125, 126, 124, 51, 117, 36, 53, 48 };
+    BOOL ok = YES;
+    for (int x = 1; x <= 9; x++) {
+        [w.events removeAllObjects];
+        ok = ok && Pad(h, x) && !w.events.count;
+        Spin(0.08);
+        ok = ok && [Struck(w) isEqual:@(codes[x - 1]).stringValue];
+    }
+    CHECK(ok, "pad: nine keys, right codes and flags, one down and up each, no text field needed");
+    CHECK(w.looks == looks, "pad: the text field is not even asked for");
+    [w.events removeAllObjects];
+    ok = YES;
+    for (NSNumber *x in @[@0, @-1, @12, @13, @256, @257, @1446, @INT_MAX, @INT_MIN]) ok = ok && !Pad(h, x.intValue);
+    for (NSNumber *y in @[@0, @1445, @1447, @-1446, @(1446 + 65536), @INT_MAX]) for (int x = 1; x <= 11; x++) ok = ok && ![h input:@"padKey" x:x y:y.intValue];
+    for (NSString *bad in @[@"padkey", @"PadKey", @"padKey ", @" padKey", @"padKey1", @"padKey\n", @"pad", @""]) ok = ok && ![h input:bad x:1 y:1446];
+    __block BOOL other = YES;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{ other = Pad(h, 1) || Pad(h, 10); dispatch_semaphore_signal(done); });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    Spin(0.1);
+    CHECK(ok && !other && !w.events.count && !w.asked.count, "pad: other x, y, names and threads refused");
+
+    // Waiting for the modifiers.
+    w.held = YES;
+    ok = Pad(h, 7); Spin(0.2);
+    ok = ok && !w.events.count;
+    w.held = NO; Spin(0.08);
+    ok = ok && [Struck(w) isEqual:@"36"];
+    Spin(0.6);
+    CHECK(ok && w.events.count == 2, "pad: waits for the modifiers, then sent once");
+    [w.events removeAllObjects];
+    w.held = YES; ok = Pad(h, 7); Spin(0.6); w.held = NO; Spin(0.2);
+    CHECK(ok && !w.events.count, "pad: modifiers held too long: dropped, no late send");
+    for (NSUInteger i = 0; i < Troubles().count; i++) {
+        Trouble(w, i, YES); ok = !Pad(h, 5); Trouble(w, i, NO); Spin(0.08);
+        w.held = YES; ok = ok && Pad(h, 5); Trouble(w, i, YES); Spin(0.06); Trouble(w, i, NO); w.held = NO; Spin(0.1);
+        CHECK(ok && !w.events.count, ([NSString stringWithFormat:@"pad, %@: refused at once, dropped while waiting, no resume", Troubles()[i]].UTF8String));
+    }
+
+    // Quick taps.
+    w.held = YES; ok = Pad(h, 1) && Pad(h, 1) && Pad(h, 5); w.held = NO; Spin(0.1);
+    CHECK(ok && [Struck(w) isEqual:@"123 123 51"], "pad: quick taps all go out, in order, once each");
+    [w.events removeAllObjects];
+    w.held = YES; ok = Pad(h, 1); Spin(0.3); ok = ok && Pad(h, 5); Spin(0.25); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.events.count, "pad: first tap ran out of time: a later one does not go alone");
+    __weak FakeWorld *ww = w;
+    w.onPost = ^(NSUInteger n) { if (n == 2) ww.held = YES; };
+    w.held = YES; ok = Pad(h, 1); Spin(0.3); ok = ok && Pad(h, 5); w.held = NO; Spin(0.35);
+    ok = ok && [Struck(w) isEqual:@"123"];
+    w.held = NO; Spin(0.06);
+    CHECK(ok && [Struck(w) isEqual:@"123 51"], "pad: modifiers return between taps: the next one waits its own time");
+    [w.events removeAllObjects];
+    w.onPost = ^(NSUInteger n) { if (n == 2) ww.focusValue = 0; };
+    w.held = YES; ok = Pad(h, 7) && Pad(h, 7); w.held = NO; Spin(0.1); w.focusValue = 1; Spin(0.1);
+    CHECK(ok && [Struck(w) isEqual:@"36"], "pad: focus lost after the first of two: second dropped");
+    w.onPost = nil; [w.events removeAllObjects];
+    w.held = YES; ok = YES;
+    for (int i = 0; i < 8; i++) ok = ok && Pad(h, 3);
+    ok = ok && !Pad(h, 3); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.events.count, "pad: a jam of more than eight is dropped");
+    w.held = YES; ok = Pad(h, 5) && ![h input:@"padKey" x:5 y:0]; w.held = NO; Spin(0.1);
+    CHECK(ok && !w.events.count, "pad: a bad request drops what waits");
+
+    // Together with other actions.
+    w.field = @"field";
+    w.held = YES; ok = Text(h, @"文") && !Pad(h, 7); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.events.count, "return while text waits: neither is sent");
+    w.held = YES; ok = Pad(h, 7) && !Text(h, @"文"); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.events.count, "text while a key waits: neither is sent");
+    w.held = YES; ok = Pad(h, 7) && [h input:@"tap" x:720 y:988] && !Pad(h, 7); w.held = NO; Spin(0.1);
+    CHECK(ok && w.events.count == 2 && CGEventGetType((__bridge CGEventRef)w.events[0]) == kCGEventLeftMouseDown, "tap drops a waiting key, key refused while the button is held");
+    [w.events removeAllObjects];
+    ok = [h input:@"fastUp" x:720 y:988]; Spin(0.06);
+    ok = ok && Pad(h, 2);
+    NSUInteger n = w.events.count;
+    int64_t phase = CGEventGetIntegerValueField((__bridge CGEventRef)w.events.lastObject, kCGScrollWheelEventScrollPhase);
+    Spin(0.4);
+    [w.events removeObjectsInRange:NSMakeRange(0, n)];
+    CHECK(ok && n > 1 && phase == kCGScrollPhaseEnded && [Struck(w) isEqual:@"125"], "key during a scroll: scroll ended first, then the key");
+    [w.events removeAllObjects];
+    CHECK(!replies && !w.asked.count && w.raises == raises, "pad: keys give no Haas answer and never raise the target");
+
+    // Stopping.
+    __weak MKHub *wh = h;
+    w.onPost = ^(NSUInteger k) { if (k == 2) [wh stop]; };
+    w.held = YES; ok = Pad(h, 1) && Pad(h, 1); w.held = NO; Spin(0.1);
+    CHECK(ok && [Struck(w) isEqual:@"123"] && !Pad(h, 1) && !Pad(h, 10), "pad: stop inside a key: rest dropped, then refused");
+    w = [FakeWorld new]; h = Live(w);
+    w.held = YES; ok = Pad(h, 1); [h stop]; w.held = NO; Spin(0.1);
+    CHECK(ok && !w.events.count, "pad: stop drops a waiting key");
+}
+
+// ---- Haas requests
+static void TestHaas(void) {
+    FakeWorld *w = [FakeWorld new];
+    w.field = nil;
+    MKHub *h = Quiet(w);
+    NSMutableArray<NSNumber *> *got = [NSMutableArray array];
+    __block BOOL onMain = YES;
+    void (^reply)(int) = ^(int code) { onMain = onMain && NSThread.isMainThread; [got addObject:@(code)]; };
+    h.haasReply = reply;
+    void (^clear)(void) = ^{ Spin(0.05); [got removeAllObjects]; [w.asked removeAllObjects]; [h setValue:@0 forKey:@"_toggled"]; };
+    BOOL ok = YES;
+    for (int code = 1; code <= 4; code++) for (int x = 10; x <= 11; x++) {
+        w.haasCode = code;
+        ok = ok && Pad(h, x) && !w.asked.count && !got.count;
+        [h padTick];
+        ok = ok && [w.asked isEqual:@[@(x == 11)]] && !got.count; // asked, the answer not from inside
+        Spin(0.1);
+        ok = ok && w.asked.count == 1 && [got isEqual:@[@(code)]];
+        clear();
+    }
+    CHECK(ok && onMain, "haas: 10 toggles, 11 cancels, each result answered once, later, on the main thread");
+    w.haasCode = 1;
+    w.held = YES; ok = Pad(h, 10); Spin(0.2);
+    ok = ok && !w.asked.count && !got.count;
+    w.held = NO; Spin(0.7);
+    CHECK(ok && [w.asked isEqual:@[@NO]] && [got isEqual:@[@1]], "haas: waits for the modifiers, then asked once");
+    clear();
+    w.held = YES; ok = Pad(h, 10); Spin(0.6); w.held = NO; Spin(0.2);
+    CHECK(ok && !w.asked.count && [got isEqual:@[@3]], "haas: modifiers held too long: not asked, one refusal");
+    clear();
+    for (NSUInteger i = 0; i < Troubles().count; i++) {
+        Trouble(w, i, YES); ok = !Pad(h, 10) && !Pad(h, 11); Trouble(w, i, NO); Spin(0.08);
+        ok = ok && !got.count;
+        w.held = YES; ok = ok && Pad(h, 10 + (int)i % 2); Trouble(w, i, YES); Spin(0.06); Trouble(w, i, NO); w.held = NO; Spin(0.1);
+        CHECK(ok && !w.asked.count && [got isEqual:@[@3]], ([NSString stringWithFormat:@"haas, %@: refused without an answer; while waiting: one refusal, never asked", Troubles()[i]].UTF8String));
+        clear();
+    }
+
+    // Double taps and two things at once.
+    w.held = YES; ok = Pad(h, 10) && !Pad(h, 10) && !Pad(h, 10); w.held = NO; Spin(0.1);
+    CHECK(ok && [w.asked isEqual:@[@NO]] && [got isEqual:@[@1]], "haas: double tap while waiting: one request, one answer");
+    ok = !Pad(h, 10); Spin(0.1);
+    ok = ok && w.asked.count == 1 && got.count == 1 && Pad(h, 11); Spin(0.1);
+    CHECK(ok && [w.asked isEqual:(@[@NO, @YES])] && got.count == 2, "haas: second tap just after the toggle refused, cancel is not");
+    Spin(0.7);
+    ok = Pad(h, 10); Spin(0.1);
+    CHECK(ok && w.asked.count == 3 && got.count == 3, "haas: toggles again a little later");
+    clear();
+    w.haasCode = 2; ok = Pad(h, 10); Spin(0.06); w.haasCode = 1; ok = ok && Pad(h, 10); Spin(0.06);
+    CHECK(ok && [got isEqual:(@[@2, @1])], "haas: a toggle that failed can be repeated at once");
+    clear();
+    w.busy = YES; ok = !Pad(h, 10) && !Pad(h, 11); w.busy = NO; Spin(0.1);
+    CHECK(ok && !w.asked.count && !got.count, "haas: refused while the last request is still running");
+    w.held = YES; ok = Pad(h, 10) && !Pad(h, 11); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.asked.count && [got isEqual:@[@3]], "haas: toggle and cancel together: neither, one refusal for the accepted one");
+    clear();
+    w.held = YES; ok = Pad(h, 10) && !Pad(h, 7); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.asked.count && !w.events.count && [got isEqual:@[@3]], "haas: return while a toggle waits: neither");
+    clear();
+    w.held = YES; ok = Pad(h, 7) && !Pad(h, 10); w.held = NO; Spin(0.1);
+    CHECK(ok && !w.asked.count && !w.events.count && !got.count, "haas: toggle while a key waits: neither, no answer");
+    w.held = YES; ok = Pad(h, 10) && ![h input:@"padKey" x:0 y:1446]; w.held = NO; Spin(0.1);
+    CHECK(ok && !w.asked.count && [got isEqual:@[@3]], "haas: a bad request drops a waiting toggle, answered once");
+    clear();
+    w.held = YES; ok = Pad(h, 10) && [h input:@"tap" x:720 y:988]; w.held = NO; Spin(0.1);
+    CHECK(ok && !w.asked.count && w.events.count == 2 && [got isEqual:@[@3]], "haas: tap drops a waiting toggle, answered once");
+    clear(); [w.events removeAllObjects];
+
+    // No answer after the end.
+    ok = Pad(h, 10); [h padTick]; ok = ok && w.asked.count == 1; [h stop]; h.haasReply = reply; Spin(0.1);
+    CHECK(ok && !got.count && !Pad(h, 10) && !w.events.count, "haas: stopped between request and answer: silent");
+    w = [FakeWorld new]; h = Quiet(w); h.haasReply = reply;
+    w.held = YES; ok = Pad(h, 11); [h stop]; h.haasReply = reply; w.held = NO; Spin(0.1);
+    CHECK(ok && !got.count && !w.asked.count, "haas: stopped while waiting: not asked, silent");
+    w = [FakeWorld new]; h = Quiet(w); h.haasReply = reply;
+    w.held = YES; ok = Pad(h, 10); w.gone = YES; [h check]; h.haasReply = reply; w.held = NO; Spin(0.1);
+    CHECK(ok && !got.count && !w.asked.count, "haas: window closed while waiting: the error alone, no answer");
+    w = [FakeWorld new]; w.haasCode = 1; h = Quiet(w);
+    __weak MKHub *wh = h;
+    h.haasReply = ^(int code) { [got addObject:@(code)]; [wh stop]; };
+    ok = Pad(h, 10); Spin(0.1);
+    CHECK(ok && [got isEqual:@[@1]] && !Pad(h, 10), "haas: stop from inside the answer");
+    [got removeAllObjects];
+    w = [FakeWorld new]; w.haasCode = 1; h = Quiet(w);
+    ok = Pad(h, 10); Spin(0.1);
+    CHECK(ok && w.asked.count == 1, "haas: works with nobody listening");
+    [h stop];
+    w = [FakeWorld new];
+    __weak MKHub *gone = nil;
+    @autoreleasepool { MKHub *temp = Quiet(w); gone = temp; temp.haasReply = reply; w.held = YES; Pad(temp, 10); temp = nil; }
+    w.held = NO; Spin(0.1);
+    CHECK(!gone && !w.asked.count && !got.count, "haas: released hub: not asked, silent");
+}
+
+// Stands in for NSRunningApplication.
+@interface FakeRun : NSObject
+@property NSString *bundleIdentifier;
+@property pid_t processIdentifier;
+@property (getter=isTerminated) BOOL terminated;
+@property NSURL *bundleURL, *executableURL;
+@end
+@implementation FakeRun
+@end
+
+static FakeRun *Run(NSURL *bundle, NSString *exe) {
+    FakeRun *r = [FakeRun new];
+    r.bundleIdentifier = @"dev.foxn2000.haas-dictation";
+    r.processIdentifier = 4000000;
+    r.bundleURL = bundle;
+    r.executableURL = exe ? [bundle URLByAppendingPathComponent:exe] : nil;
+    return r;
+}
+
+// An empty bundle in a temporary folder. Its "executables" hold no code and are never started.
+static NSURL *Bundle(NSURL *folder, NSString *name, NSString *identifier) {
+    NSURL *b = [folder URLByAppendingPathComponent:name], *mac = [b URLByAppendingPathComponent:@"Contents/MacOS"];
+    [NSFileManager.defaultManager createDirectoryAtURL:mac withIntermediateDirectories:YES attributes:nil error:NULL];
+    [@{ @"CFBundleIdentifier": identifier, @"CFBundleExecutable": @"haas", @"CFBundlePackageType": @"APPL" }
+        writeToURL:[b URLByAppendingPathComponent:@"Contents/Info.plist"] error:NULL];
+    for (NSString *f in @[@"haas", @"helper"])
+        [NSFileManager.defaultManager createFileAtPath:[mac URLByAppendingPathComponent:f].path contents:NSData.data attributes:@{ NSFilePosixPermissions: @0755 }];
+    return b;
+}
+
+// The real MKWorld up to the launch itself, which StubTask only records.
+static void TestHandover(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *folder = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSString *haas = @"dev.foxn2000.haas-dictation", *exe = @"Contents/MacOS/haas";
+    NSURL *good = Bundle(folder, @"Haas.app", haas);
+    gTasks = [NSMutableArray array];
+    TreeWorld *t = Tree();
+    t.haasList = @[Run(good, exe)];
+    BOOL ok = ![t haasBusy] && [t haas:NO] == 1 && gTasks.count == 1;
+    StubTask *task = gTasks.lastObject;
+    NSString *real = [good URLByAppendingPathComponent:exe].URLByResolvingSymlinksInPath.path;
+    CHECK(ok && [task.executableURL.path isEqual:real] && [task.arguments isEqual:@[@"--toggle-transcription"]], "handover: the running app's own executable, one fixed argument");
+    Class null = [NSFileHandle.fileHandleWithNullDevice class];
+    CHECK([task.standardInput class] == null && [task.standardOutput class] == null && [task.standardError class] == null, "handover: input and output discarded");
+    ok = [t haasBusy];
+    [t setValue:@(MKNow() - 3.1) forKey:@"_handed"]; ok = ok && ![t haasBusy];
+    [t setValue:@(MKNow()) forKey:@"_handed"]; ok = ok && [t haasBusy];
+    task.running = NO; ok = ok && ![t haasBusy];
+    CHECK(ok, "handover: busy while the call runs, but not for ever");
+    ok = [t haas:YES] == 1 && gTasks.count == 2 && [gTasks[1].arguments isEqual:@[@"--cancel"]];
+    CHECK(ok, "handover: cancel has its own fixed argument");
+    gTasks[1].running = NO;
+    gLaunchFails = YES; ok = [t haas:NO] == 4 && ![t haasBusy]; gLaunchFails = NO;
+    CHECK(ok && gTasks.count == 2, "handover: failed launch reported, not busy");
+
+    FakeRun *quit = Run(good, exe), *alike = Run(good, exe), *none = Run(good, exe);
+    quit.terminated = YES; alike.bundleIdentifier = @"dev.foxn2000.haas-dictation.helper"; none.processIdentifier = -1;
+    t.haasList = @[]; ok = [t haas:NO] == 2 && [t haas:YES] == 2;
+    t.haasList = @[quit, alike, none]; ok = ok && [t haas:NO] == 2;
+    CHECK(ok && gTasks.count == 2, "handover: not running, quit or another app: nothing is started");
+    t.haasList = @[Run(good, exe), Run(good, exe)];
+    CHECK([t haas:NO] == 3 && gTasks.count == 2, "handover: two running copies: refused");
+    t.haasList = @[quit, Run(good, exe)];
+    CHECK([t haas:NO] == 1 && gTasks.count == 3, "handover: a copy that has quit does not count");
+
+    // Executables that are not the one the bundle names.
+    NSURL *stranger = Bundle(folder, @"Other.app", @"org.example.other"), *odd = Bundle(folder, @"Link.app", haas);
+    NSURL *plain = Bundle(folder, @"Plain.app", haas), *empty = Bundle(folder, @"Empty.app", haas);
+    [files setAttributes:@{ NSFilePosixPermissions: @0644 } ofItemAtPath:[plain URLByAppendingPathComponent:exe].path error:NULL];
+    [files removeItemAtURL:[empty URLByAppendingPathComponent:exe] error:NULL];
+    [files removeItemAtURL:[odd URLByAppendingPathComponent:exe] error:NULL];
+    [files createSymbolicLinkAtURL:[odd URLByAppendingPathComponent:exe] withDestinationURL:[stranger URLByAppendingPathComponent:exe] error:NULL];
+    FakeRun *outside = Run(good, exe), *web = Run(good, exe);
+    outside.executableURL = [stranger URLByAppendingPathComponent:exe];
+    web.bundleURL = [NSURL URLWithString:@"https://example.invalid/Haas.app"];
+    ok = YES;
+    for (FakeRun *r in @[Run(good, @"Contents/MacOS/helper"), Run(good, nil), Run(nil, nil), outside, web, Run(stranger, exe), Run(odd, exe), Run(plain, exe), Run(empty, exe)]) {
+        t.haasList = @[r];
+        ok = ok && [t haas:NO] == 4;
+    }
+    CHECK(ok && gTasks.count == 3, "handover: helper, missing, foreign, linked or plain file: never started");
+    NSURL *link = [folder URLByAppendingPathComponent:@"Alias.app"];
+    [files createSymbolicLinkAtURL:link withDestinationURL:good error:NULL];
+    t.haasList = @[Run(link, exe)];
+    CHECK([t haas:NO] == 1 && [gTasks.lastObject.executableURL.path isEqual:real], "handover: a linked app folder leads to the real executable");
+    [files removeItemAtURL:folder error:NULL];
+}
+
+static BOOL Unkeyable(int node, NSString *key, id value) { // one change to a good tree must refuse
+    TreeWorld *w = Tree();
+    BOOL before = [w keyable];
+    gTree[@(900000 + node)][key] = value;
+    return before && ![w keyable];
+}
+
+static void TestKeyable(void) {
+    TreeWorld *t = Tree();
+    BOOL ok = [t keyable];
+    gTree[@900002][@"AXRole"] = @"AXWebArea"; ok = ok && [t keyable] && ![t editor];
+    gTree[@900002] = [@{ @"wid": @77, @"AXRole": @"AXUnknown" } mutableCopy]; ok = ok && [t keyable] && ![t editor];
+    [gTree[@900000] removeObjectForKey:@"AXFocusedUIElement"]; ok = ok && [t keyable] && ![t editor];
+    CHECK(ok, "keyable: also with no text field, few details or no focused element reported, as in Rex");
+    gSecure = YES; ok = ![t keyable]; gSecure = NO;
+    t.focusValue = 0; ok = ok && ![t keyable]; t.focusValue = -1; ok = ok && ![t keyable];
+    CHECK(ok, "keyable: secure event input, other focus");
+    t = Tree(); ok = [t keyable]; [gTree[@900003] removeObjectForKey:@"AXRole"];
+    CHECK(ok && ![t keyable] && ![t editor], "keyable: a part of the window without a role could be a sheet: refused, as for text");
+    CHECK(Unkeyable(2, @"AXSubrole", @"AXSecureTextField") && Unkeyable(2, @"AXContainsProtectedContent", @YES), "keyable: password field, protected content");
+    CHECK(Unkeyable(3, @"AXRole", @"AXSheet") && Unkeyable(4, @"AXModal", @YES) && Unkeyable(1, @"AXModal", @YES) && Unkeyable(4, @"AXSubrole", @"AXDialog"), "keyable: sheet, modal, dialog");
+    CHECK(Unkeyable(2, @"AXWindow", Element(4)) && Unkeyable(0, @"AXFocusedUIElement", @"x") && Unkeyable(1, @"AXMinimized", @YES), "keyable: other window, malformed, minimized");
+    ok = YES;
+    for (NSArray *q in @[@[@0, @"AXFocusedUIElement"], @[@0, @"AXWindows"], @[@1, @"AXChildren"], @[@1, @"AXModal"], @[@4, @"AXSubrole"], @[@3, @"AXRole"],
+                         @[@2, @"AXSubrole"], @[@2, @"AXWindow"], @[@2, @"AXContainsProtectedContent"]])
+        ok = ok && Unkeyable([q[0] intValue], q[1], NSNull.null);
+    CHECK(ok, "keyable: any failed query refuses");
+}
 
 int main(void) {
     @autoreleasepool {
@@ -367,6 +742,11 @@ int main(void) {
         [t post:e];
         CFRelease(e);
         CHECK(gPosts == 1 && gPostPid == 900000, "post: only to the target process (stub)");
+        TestKeyable();
+        TestPad();
+        TestHaas();
+        TestHandover();
+        CHECK(gPosts == 1, "pad: no key left through anything but the fake world");
         CHECK(gChanges == 0, "no AX change was attempted");
         printf("%d checks, %d failed\n", gCount, gFail);
     }

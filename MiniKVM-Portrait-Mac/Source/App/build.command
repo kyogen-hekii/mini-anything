@@ -15,7 +15,7 @@ T="$S/build/MiniKVMPortrait.$$"
 trap 'rm -f "$T"' EXIT
 clang -arch arm64 -mmacosx-version-min=14.4 -fobjc-arc -fblocks -O2 -Wall -Wextra -Wno-unused-parameter $def $src -o "$T" \
   -framework Cocoa -framework ScreenCaptureKit -framework CoreGraphics -framework ApplicationServices -framework Carbon \
-  -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework CoreImage -framework IOSurface
+  -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework CoreImage -framework IOSurface -framework CoreAudio
 mv -f "$T" "$A/Contents/MacOS/MiniKVMPortrait"
 cp "$S/Info.plist" "$A/Contents/Info.plist"
 plutil -lint -s "$A/Contents/Info.plist"

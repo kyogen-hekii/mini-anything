@@ -203,6 +203,39 @@ static NSArray<NSString *> *MKPieces(NSString *text) {
     return out;
 }
 
+// ---- Pad keys --------------------------------------------------------------
+static const int kMKPadMark = 0x5A6; // y of every valid padKey
+static const double kMKPadWait = 0.5; // each key or Haas request waits at most this long for the modifiers
+static const double kMKHaasGap = 0.8; // a second toggle this soon is a double tap: it would undo the first
+static const double kMKHaasBusy = 3; // a CLI that hangs blocks further requests only this long
+enum { kMKPadKeys = 8, kMKPadToggle = 10, kMKPadCancel = 11 };
+static NSString *const kMKHaasID = @"dev.foxn2000.haas-dictation";
+
+// Virtual key code of pad keys 1 to 9 and the flags a keyboard itself sends with them. Never a chord modifier.
+static BOOL MKPadKey(int x, CGKeyCode *code, CGEventFlags *flags) {
+    static const CGKeyCode codes[9] = { kVK_LeftArrow, kVK_DownArrow, kVK_UpArrow, kVK_RightArrow, kVK_Delete,
+                                        kVK_ForwardDelete, kVK_Return, kVK_Escape, kVK_Tab };
+    if (x < 1 || x > 9) return NO;
+    *code = codes[x - 1];
+    *flags = x <= 4 ? kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn : x == 6 ? kCGEventFlagMaskSecondaryFn : (CGEventFlags)0;
+    return YES;
+}
+
+// The executable to hand a request to: what is running must be the main executable its own Haas bundle names. nil otherwise.
+static NSURL *MKHaasExecutable(NSURL *bundleURL, NSURL *running) {
+    if (!bundleURL.isFileURL || !running.isFileURL) return nil;
+    NSURL *root = bundleURL.URLByResolvingSymlinksInPath, *exe = running.URLByResolvingSymlinksInPath;
+    NSBundle *bundle = [NSBundle bundleWithURL:root];
+    if (![bundle.bundleIdentifier isEqualToString:kMKHaasID]) return nil;
+    if (![bundle.executableURL.URLByResolvingSymlinksInPath.path isEqualToString:exe.path]) return nil;
+    if (![exe.path hasPrefix:[root.path stringByAppendingString:@"/Contents/MacOS/"]]) return nil;
+    BOOL folder = NO;
+    NSFileManager *files = NSFileManager.defaultManager;
+    return [files fileExistsAtPath:exe.path isDirectory:&folder] && !folder && [files isExecutableFileAtPath:exe.path] ? exe : nil;
+}
+
+static double MKNow(void);
+
 // ---- System access. Tests replace this whole class. -----------------------
 @interface MKWorld : NSObject
 @property (nonatomic, readonly) CGWindowID wid;
@@ -218,6 +251,10 @@ static NSArray<NSString *> *MKPieces(NSString *text) {
 - (int)focus; // 1 target focused, 0 may ask for focus, -1 unsafe
 - (BOOL)clearAt:(CGPoint)p;
 - (id)editor; // focused ordinary text field of the target, nil when anything is unclear
+- (BOOL)keyable; // a plain key would reach the target window and nothing protected. Needs no text field: Rex may not report one
+- (NSArray<NSRunningApplication *> *)haasApps;
+- (BOOL)haasBusy; // the last request is still being handed over
+- (int)haas:(BOOL)cancel; // hands over one request at once, see haasReply for the result
 - (BOOL)modifiers; // control, option, shift or command is held
 - (BOOL)converts; // the input mode (kana) could turn ASCII into something else
 - (void)post:(CGEventRef)e;
@@ -390,6 +427,8 @@ static BOOL MKCGFrame(CGWindowID wid, pid_t pid, CGRect *out) {
     SCStream *_stream;
     MKSink *_sink;
     NSUInteger _token; // main thread only
+    NSTask *_handover; // the last Haas CLI call
+    double _handed; // when it was launched
 }
 @synthesize wid = _wid, pid = _pid;
 
@@ -513,17 +552,64 @@ static BOOL MKCGFrame(CGWindowID wid, pid_t pid, CGRect *out) {
     return YES;
 }
 
-- (id)editor {
-    if (IsSecureEventInputEnabled() || [self focus] != 1 || !MKStandard((__bridge AXUIElementRef)_win)) return nil;
+// The target window has the focus, secure input is off, and the app shows no dialog or sheet: those are not in the picture.
+- (BOOL)plain {
+    if (IsSecureEventInputEnabled() || [self focus] != 1 || !MKStandard((__bridge AXUIElementRef)_win)) return NO;
     NSArray *windows = MKWindows((__bridge AXUIElementRef)_app), *children = MKAttr((__bridge AXUIElementRef)_win, kAXChildrenAttribute);
-    if (!windows.count || ![children isKindOfClass:NSArray.class]) return nil;
+    if (!windows.count || ![children isKindOfClass:NSArray.class]) return NO;
     id v = nil;
     for (id w in windows) {
-        if (!MKOff(w, kAXModalAttribute) || !MKKnown(w, kAXSubroleAttribute, &v)) return nil;
-        if ([v isEqual:(__bridge id)kAXDialogSubrole] || [v isEqual:(__bridge id)kAXSystemDialogSubrole]) return nil;
+        if (!MKOff(w, kAXModalAttribute) || !MKKnown(w, kAXSubroleAttribute, &v)) return NO;
+        if ([v isEqual:(__bridge id)kAXDialogSubrole] || [v isEqual:(__bridge id)kAXSystemDialogSubrole]) return NO;
     }
     for (id c in children)
-        if (!MKKnown(c, kAXRoleAttribute, &v) || !v || [v isEqual:(__bridge id)kAXSheetRole]) return nil;
+        if (!MKKnown(c, kAXRoleAttribute, &v) || !v || [v isEqual:(__bridge id)kAXSheetRole]) return NO;
+    return YES;
+}
+
+- (BOOL)keyable {
+    id e = nil, v = nil;
+    if (![self plain] || !MKKnown(_app, kAXFocusedUIElementAttribute, &e)) return NO;
+    if (e) { // an app that reports none is fine: its window has the focus, and password fields turn secure input on
+        if (CFGetTypeID((__bridge CFTypeRef)e) != AXUIElementGetTypeID()) return NO;
+        if (!MKKnown(e, kAXWindowAttribute, &v) || (v && MKWindowID(v) != _wid)) return NO;
+        if (!MKKnown(e, kAXSubroleAttribute, &v) || [v isEqual:(__bridge id)kAXSecureTextFieldSubrole]) return NO;
+        if (!MKOff(e, CFSTR("AXContainsProtectedContent"))) return NO;
+    }
+    return !IsSecureEventInputEnabled(); // the queries above take time
+}
+
+- (NSArray<NSRunningApplication *> *)haasApps { return [NSRunningApplication runningApplicationsWithBundleIdentifier:kMKHaasID]; }
+
+- (BOOL)haasBusy { return _handover.running && MKNow() - _handed < kMKHaasBusy; }
+
+// Only ever talks to a Haas that is running already, through its own executable and with one fixed argument.
+- (int)haas:(BOOL)cancel {
+    NSRunningApplication *haas = nil;
+    for (NSRunningApplication *run in [self haasApps]) {
+        if (run.terminated || run.processIdentifier <= 0 || ![run.bundleIdentifier isEqualToString:kMKHaasID]) continue;
+        if (haas) return 3; // unclear which one would answer
+        haas = run;
+    }
+    if (!haas) return 2;
+    NSURL *exe = MKHaasExecutable(haas.bundleURL, haas.executableURL);
+    if (!exe) return 4;
+    NSTask *task = [NSTask new];
+    task.executableURL = exe;
+    task.arguments = @[cancel ? @"--cancel" : @"--toggle-transcription"];
+    task.standardInput = NSFileHandle.fileHandleWithNullDevice;
+    task.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+    task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (haas.terminated) return 2; // without a running Haas the launch would start the app itself
+    if (![task launchAndReturnError:NULL]) return 4;
+    _handover = task;
+    _handed = MKNow();
+    return 1;
+}
+
+- (id)editor {
+    if (![self plain]) return nil;
+    id v = nil;
     id e = MKAttr((__bridge AXUIElementRef)_app, kAXFocusedUIElementAttribute);
     if (!e || CFGetTypeID((__bridge CFTypeRef)e) != AXUIElementGetTypeID()) return nil;
     if (!MKKnown(e, kAXWindowAttribute, &v) || !v || MKWindowID(v) != _wid) return nil;
@@ -666,6 +752,10 @@ typedef NS_ENUM(int, MKState) { MKIdle, MKPlacing, MKOpening, MKLive, MKDone };
     NSArray<NSString *> *_pieces;
     id _editor;
     double _typeUntil;
+    // or, in the same place, pad keys or one Haas request
+    NSMutableArray<NSArray<NSNumber *> *> *_keys; // pad key and its own deadline, oldest first
+    int _haas; // kMKPadToggle or kMKPadCancel, 0 for none
+    double _toggled; // when the last toggle was handed over
     // guarded by @synchronized(self)
     NSUInteger _gen;
     CGImageRef _latest;
@@ -918,6 +1008,7 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     _last = NULL;
     _frame = nil;
     _error = nil;
+    _haasReply = nil;
 }
 
 // ---- Input ----------------------------------------------------------------
@@ -940,8 +1031,9 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     int flow = MKFlow(action);
     BOOL scrolls = step || flow;
     if (_state != MKLive) { if (scrolls) self.scrollStatus = @"拒否：接続中ではありません"; return NO; }
+    if ([action isEqualToString:@"padKey"]) return [self pad:x y:y];
     BOOL typing = _typing != nil;
-    [self cancelText]; // any new action drops the waiting text
+    [self cancelText]; // any new action drops the waiting text, keys or Haas request
     NSString *other = @"別の操作がありました";
     if ([action hasPrefix:@"text:"]) { [self stopScroll:other]; return !typing && !x && !y && [self type:[action substringFromIndex:5]]; }
     BOOL right = [action isEqualToString:@"right"], click = right || [action isEqualToString:@"tap"];
@@ -1008,10 +1100,81 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 }
 
 - (void)cancelText {
+    BOOL asked = _haas != 0;
     [_typing invalidate];
     _typing = nil;
     _pieces = nil;
     _editor = nil;
+    _keys = nil;
+    _haas = 0;
+    if (asked) [self answer:3]; // it was accepted, so it gets its answer
+}
+
+// YES means accepted, as for text. Keys tapped quickly wait together and go out in order. Any other pair is ambiguous, so
+// neither goes out; only a double tap on one Haas button counts as a single request. Never raises the target.
+- (BOOL)pad:(int)x y:(int)y {
+    BOOL valid = y == kMKPadMark && x >= 1 && x <= kMKPadCancel, haas = valid && x >= kMKPadToggle;
+    if (haas && _haas == x) return NO;
+    BOOL waiting = _typing != nil, joins = valid && !haas && _keys.count && _keys.count < kMKPadKeys;
+    if (!joins) [self cancelText];
+    [self stopScroll:@"別の操作がありました"];
+    if (!valid || (waiting && !joins)) return NO;
+    if (_held || ![self padSafe]) { [self cancelText]; return NO; }
+    if (haas && ([_world haasBusy] || (x == kMKPadToggle && MKNow() - _toggled < kMKHaasGap))) return NO;
+    double until = MKNow() + kMKPadWait;
+    if (joins) { [_keys addObject:@[@(x), @(until)]]; return YES; }
+    if (haas) _haas = x; else _keys = [NSMutableArray arrayWithObject:@[@(x), @(until)]];
+    _typeUntil = until;
+    _typing = [self every:0.02 run:^(MKHub *me) { [me padTick]; }];
+    return YES;
+}
+
+- (BOOL)padSafe { return [self steady] && [_world focus] == 1 && [_world frontmost] && [_world keyable]; }
+
+- (void)padTick {
+    while (_haas || _keys.count) {
+        // When the oldest key runs out of time all are dropped: a later one alone could do something else.
+        if (![self padSafe] || MKNow() > (_haas ? _typeUntil : _keys[0][1].doubleValue)) break;
+        if ([_world modifiers]) return; // the next tick looks again
+        if (_haas) {
+            BOOL cancel = _haas == kMKPadCancel;
+            _haas = 0;
+            int code = [_world haas:cancel];
+            if (code == 1 && !cancel) _toggled = MKNow();
+            [self answer:code];
+        } else {
+            int x = _keys[0][0].intValue;
+            [_keys removeObjectAtIndex:0];
+            if (![self strike:x]) break;
+        }
+    }
+    [self cancelText];
+}
+
+- (BOOL)strike:(int)x {
+    CGKeyCode code = 0;
+    CGEventFlags flags = 0;
+    if (!MKPadKey(x, &code, &flags)) return NO;
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, code, true), up = CGEventCreateKeyboardEvent(NULL, code, false);
+    BOOL ok = down && up;
+    for (int i = 0; ok && i < 2; i++) {
+        CGEventSetFlags(i ? up : down, flags);
+        [_world post:i ? up : down];
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return ok;
+}
+
+// Silent once stopped, also when the stop comes between this call and the answer. Teardown gets here from dealloc.
+- (void)answer:(int)code {
+    if (_state != MKLive) return;
+    __weak MKHub *weak = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MKHub *me = weak;
+        void (^reply)(int) = me && me->_state == MKLive ? me.haasReply : nil;
+        if (reply) reply(code);
+    });
 }
 
 // Down and up carry the same point, window point, window and process, wherever the window is by then.

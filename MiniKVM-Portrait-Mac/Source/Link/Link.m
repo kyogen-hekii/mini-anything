@@ -2,6 +2,7 @@
 // Uses explicit Carbon hot keys only while started. No event tap, no key monitor, no logging.
 // Main thread only. After start, actions flow once setRole: is given 1..3.
 // A verified text transfer arrives as one action, "text:" + the text, with x = y = 0.
+// A pad key arrives as "padKey" with the key number in x and the fixed 1446 in y.
 #import "LinkInternal.h"
 #import "../Compose/Text.h"
 
@@ -17,13 +18,15 @@ static const OSType kSignature = 'MKLK';
 static const NSTimeInterval kMaxElapsed = 1.7 + 1e-6; // exactly 1700 ms still counts
 static const NSTimeInterval kMaxFlowElapsed = 0.35 + 1e-6;
 enum { kNibbles = 8, kFlowNibbles = 4, kGrid = 16, kMaxX = 1439, kMaxY = 1975, kMaxField = 4095 };
-enum { kOpSwitch = 6, kOpStop = 9, kOpTextBegin = 10, kOpTextFinish = 12, kOpFlow = 16 };
+enum { kOpSwitch = 6, kOpStop = 9, kOpTextBegin = 10, kOpTextFinish = 12, kOpPad = 13, kOpFlow = 16 };
+enum { kMaxPad = 11, kPadGuard = 0x5A6 }; // the fixed y also catches what the check misses: yLo and the check swapped
 
 NSString *MKLinkActionName(int op) {
     static NSString *const names[] = {
         @"tap", @"right", @"up", @"down", @"fastUp", @"fastDown", @"rex", @"web", @"claude", @"stop"
     };
     if (op >= kOpFlow && op < kOpFlow + 16) return [NSString stringWithFormat:@"flow%d", op - kOpFlow];
+    if (op == kOpPad) return @"padKey";
     return op >= 0 && op <= kOpStop ? names[op] : nil;
 }
 
@@ -40,7 +43,8 @@ static int Check(const int *n, int count) {
 }
 
 static BOOL ValidFields(int op, int role, int x, int y) {
-    if (op < 0 || op > kOpTextFinish || role < 1 || role > 3 || x < 0 || y < 0) return NO;
+    if (op < 0 || op > kOpPad || role < 1 || role > 3 || x < 0 || y < 0) return NO;
+    if (op == kOpPad) return x >= 1 && x <= kMaxPad && y == kPadGuard;
     if (op >= kOpTextBegin) return x <= kMaxField && y <= kMaxField; // MKText validates the payload
     if (x > kMaxX || y > kMaxY) return NO;
     return op < kOpSwitch || (x == 0 && y == 0);
