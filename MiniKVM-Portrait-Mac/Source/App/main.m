@@ -1,4 +1,4 @@
-// MiniKVM Portrait 0.3.0 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
+// MiniKVM Portrait 0.4.0 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
 // 起動しただけでは何も取得・移動・登録しない。利用者が窓を選んで開始した間だけ動く。
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -30,7 +30,10 @@
 @end
 
 #pragma mark - 幾何と合成 (左上原点・物理ピクセル。Final/Release/main.m と同じ配置)
-enum { VPW = 1440, VPH = 1976, VOW = 2560, VOH = 1440, VOX = 292, VMX = 96, VMY = 512, VMW = 64, VMH = 48, MKSX = 2352, MKCY = 800 };
+enum { VPW = 1440, VPH = 1976, VOW = 2560, VOH = 1440, VOX = 292, VMX = 96, VMY = 512, VMW = 64, VMH = 48, MKSX = 2352, MKCY = 800, MKVY = 1056 };
+static NSString *const kVersion = @"0.4.0"; // Info.plist と同じ値。上げる時は kVersionMark も必ず見直す
+static const uint32_t kVersionMark[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFF00FF}; // 0.4.0 だけの版の目印 (上から 水色 / 黄 / 赤紫)
+_Static_assert(MKSX >= VOX + VPH && MKSX + VMW <= VOW && MKVY >= MKCY + 4 * VMH && MKVY + 3 * VMH <= VOH, "版の目印は右余白の空きに収める");
 static const uint32_t kMargin = 0xFF0B0D10, kBlank = 0xFF1A1D22;
 static const uint32_t kMarker[8] = {0xFF00FFFF, 0xFFFF00FF, 0xFFFFFF00, 0xFF00FF00, 0xFF0000FF, 0xFFFF0000, 0xFFFFFFFF, 0xFF00FFFF};
 static const uint32_t kRoleColor[4] = {0, 0xFFFF0000, 0xFF00FF00, 0xFF0000FF}; // Rex 赤, Web 緑, Claude 青
@@ -45,9 +48,11 @@ static void MKBlock(uint32_t *dst, int x0, int y0, uint32_t c) {
 }
 // 縦画像(BGRA)を右90度回転し x=292..2267 へ等倍配置。role が 1..3 の時だけ右の帯と、その下の対応表示を描く。
 // 対応表示は上から 黄 / 登録済みの役割 (mask の bit0 Rex=赤, bit1 Chrome=緑, bit2 Claude=青) / 短いスクロール (可=水色, 不可=赤紫) / 黄。
+// 版の目印は役割・鼓動・登録・短いスクロールに関係なく、出力には必ず描く。以前の帯と対応表示の位置と色は変えない。
 static void VPCompose(const uint32_t *src, uint32_t *dst, int role, int beat, int mask, BOOL flow) {
     for (size_t i = 0; i < (size_t)VOW * VOH; i++) dst[i] = kMargin;
     for (int b = 0; b < 8; b++) MKBlock(dst, VMX, VMY + b * VMH, kMarker[b]);
+    for (int b = 0; b < 3; b++) MKBlock(dst, MKSX, MKVY + b * VMH, kVersionMark[b]);
     if (role >= 1 && role <= 3) {
         const uint32_t s[5] = {0xFFFF00FF, 0xFF00FFFF, kRoleColor[role], beat & 1 ? 0xFF101010 : 0xFFFFFFFF, 0xFF00FFFF};
         for (int b = 0; b < 5; b++) MKBlock(dst, MKSX, VMY + b * VMH, s[b]);
@@ -143,6 +148,21 @@ static MKFacts (*gFacts)(NSScreen *) = MKRealFacts;
 static BOOL (*gSC)(void) = MKRealSC, (*gAX)(void) = MKRealAX;       // 確認だけ。ダイアログは出さない
 static void (*gAskSC)(void) = MKAskSC, (*gAskAX)(void) = MKAskAX;   // 「許可する」を押した時だけ呼ぶ
 
+// 画面の使える範囲に全体が収まっていれば動かさない。はみ出すか別の画面なら中央へ。入りきらない時は題名と左端を優先する
+static NSPoint MKPanelOrigin(NSRect w, NSRect vis) {
+    if (NSContainsRect(vis, w)) return w.origin;
+    return NSMakePoint(round(NSMinX(vis) + MAX(0, NSWidth(vis) - NSWidth(w)) / 2), round(NSMaxY(vis) - NSHeight(w) - MAX(0, NSHeight(vis) - NSHeight(w)) / 2));
+}
+// 操作パネルを画面 s の見える所へ出すだけ。キーウィンドウにもアプリの切替にもせず、入力中のアプリから文字を奪わない
+static void MKRaise(NSWindow *w, NSScreen *s) {
+    if (gHeadless) return;
+    if (NSApp.hidden) [NSApp unhideWithoutActivation];
+    if (w.visible && !w.onActiveSpace) [w orderOut:nil]; // 別の操作スペースにある時は、今のスペースへ出し直す
+    [w setFrameOrigin:MKPanelOrigin(w.frame, s.visibleFrame)];
+    [w orderFrontRegardless];
+}
+static void (*gRaise)(NSWindow *, NSScreen *) = MKRaise;
+
 static NSString *VPLiveBlocker(void) {
     NSString *b = gSupport() ?: gEnv(); if (b) return b;
     NSArray *left = gLab();
@@ -208,6 +228,9 @@ static NSString *MKScrollText(id hub) {
     return s.length <= 48 ? s : [[s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:47].location] stringByAppendingString:@"…"];
 }
 
+static NSString *MKClock(double sec) { int s = (int)ceil(MAX(0, sec)); return [NSString stringWithFormat:@"%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60]; } // 時:分:秒
+static NSString *MKSpan(double sec) { int m = (int)(sec / 60); return m % 60 ? [NSString stringWithFormat:@"%d分", m] : [NSString stringWithFormat:@"%d時間", m / 60]; }
+
 #pragma mark - セッション (開始・切替・監視・停止)
 typedef NS_ENUM(NSInteger, MKState) { MKIdle, MKPreparing, MKLive };
 @interface MKRequest : NSObject
@@ -234,6 +257,7 @@ typedef NS_ENUM(NSInteger, MKState) { MKIdle, MKPreparing, MKLive };
 @property (nonatomic, copy) void (^screensMoved)(void);
 @property (nonatomic, copy) void (^onImage)(CGImageRef);
 @property (nonatomic, copy) void (^onChange)(void);
+@property (nonatomic, copy) void (^onReturn)(MKRequest *); // iPadからの停止か時間切れで、出力を片付け終えた時だけ。始め直しはしない
 @end
 static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispatch_async(dispatch_get_main_queue(), b); }
 
@@ -244,7 +268,7 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
 }
 - (instancetype)init {
     if ((self = [super init])) {
-        _limit = 1800; _residueDelay = 3; _firstBeat = -1; _lister = [MKHub new];
+        _limit = 14400; _residueDelay = 3; _firstBeat = -1; _lister = [MKHub new];
         _q = dispatch_queue_create("mk.render", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0));
     }
     return self;
@@ -383,7 +407,7 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
 - (void)handle:(NSString *)a x:(int)x y:(int)y {
     NSUInteger g = _gen; __weak typeof(self) w = self;
     // 停止と切替は Link 自身の処理が終わってから行う
-    if ([a isEqual:@"stop"]) { dispatch_async(dispatch_get_main_queue(), ^{ MKSession *S = w; if (S && S->_link) [S stop:@"iPadから停止しました。"]; }); return; }
+    if ([a isEqual:@"stop"]) { dispatch_async(dispatch_get_main_queue(), ^{ MKSession *S = w; if (S && S->_link) [S stop:@"iPadから停止しました。" back:YES]; }); return; }
     if (_state != MKLive || !_armed) return;
     NSUInteger r = [@[@"rex", @"web", @"claude"] indexOfObject:a];
     if (r != NSNotFound) { dispatch_async(dispatch_get_main_queue(), ^{ MKSession *S = w; if (S && S->_gen == g && S->_armed) [S switchTo:(int)r + 1]; }); return; }
@@ -401,15 +425,16 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
     if (_state != MKPreparing) return;
     _role = r; [self beginHub];
 }
-- (void)closeHub { // 動かした窓を元へ戻す
+- (BOOL)closeHub { // 動かした窓を元へ戻す。途中で失敗したら NO
     MKHub *h = _hub; _hub = nil; CGImageRelease(_last); _last = NULL;
-    @try { [h stop]; } @catch (NSException *e) { NSLog(@"[MiniKVMPortrait] hub stop: %@", e.reason); }
+    @try { [h stop]; } @catch (NSException *e) { NSLog(@"[MiniKVMPortrait] hub stop: %@", e.reason); return NO; }
+    return YES;
 }
 #pragma mark 監視
 - (void)second:(double)now {
     if (_state == MKIdle) return;
     _remaining = MAX(0, _deadline - now);
-    if (_remaining <= 0) { [self stop:@"30分たったため自動停止しました。"]; return; }
+    if (_remaining <= 0) { [self stop:[MKSpan(_limit) stringByAppendingString:@"たったため自動停止しました。"] back:YES]; return; }
     NSString *b = gEnv(); if (b) { [self stop:[b stringByAppendingString:@"安全のため停止しました。"]]; return; }
     if (![self checkScreens]) return;
     if (_state == MKPreparing && now - _tHub > 20) { [self fail:@"20秒以内に映像が届きませんでした。"]; return; }
@@ -425,18 +450,20 @@ static void MKMain(void (^b)(void)) { if (NSThread.isMainThread) b(); else dispa
 }
 - (void)fail:(NSString *)m { [self stop:[@"停止しました: " stringByAppendingString:m]]; }
 - (void)note:(NSString *)m { if (_state == MKIdle) { _message = m; [self changed]; } }
-// 操作を止める -> 窓を元へ戻す -> 仮想画面を片付ける -> 出力を閉じる、の順
-- (void)stop:(NSString *)m {
+- (void)stop:(NSString *)m { [self stop:m back:NO]; }
+// 操作を止める -> 窓を元へ戻す -> 仮想画面を片付ける -> 出力を閉じる -> (back の時だけ) 操作パネルを出す、の順
+- (void)stop:(NSString *)m back:(BOOL)back {
     if (_state == MKIdle) return;
-    _state = MKIdle; _gen++; _message = m;
+    _state = MKIdle; _message = m; NSUInteger g = ++_gen; MKRequest *r = _request;
     [_second invalidate]; [_pulse invalidate]; _second = _pulse = nil;
-    [self closeLink]; [self closeHub];
+    [self closeLink]; BOOL restored = [self closeHub];
     VPDisplay *e = _engine; _engine = nil; [e stop];
     if (_closeView) _closeView();
     if (e) { _cleaning = YES; [self watchResidueAfter:_residueDelay]; }
     _virtualID = 0; _scaleText = _quality = nil; _remaining = 0; _dirty = NO; _linkNote = nil;
     if (_activity) { [NSProcessInfo.processInfo endActivity:_activity]; _activity = nil; }
     [self changed];
+    if (back && restored && r.transport && !r.useVirtual && _state == MKIdle && _gen == g && _onReturn) _onReturn(r);
 }
 // 仮想画面が残っていないかを読み取りだけで確かめ、残っていれば隠さず知らせる
 - (void)watchResidueAfter:(double)sec {
@@ -553,6 +580,7 @@ enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。
         _session.openView = ^BOOL(MKRequest *r) { return [w open:r]; };
         _session.closeView = ^{ [w closeOutput]; };
         _session.screensMoved = ^{ [w followOutput]; };
+        _session.onReturn = ^(MKRequest *r) { [w bringBack:r]; };
         _session.onImage = ^(CGImageRef i) { MKController *s = w; [s.surface show:i exact:s.session.request.transport]; };
         _confirm = ^BOOL { return [w askExperiment]; };
         _onQuit = ^{ [NSApp terminate:nil]; };
@@ -578,7 +606,7 @@ enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。
 }
 - (void)buildPanel {
     _badge = MKLabel(@"", 13, NSFontWeightSemibold, nil); _msg = MKLabel(@"", 13, NSFontWeightRegular, nil);
-    _note = MKLabel(@"開始すると、選んだウィンドウだけを移動し、停止すると元へ戻します。30分で自動停止します。このパネルが前面ならEscでも停止できます。", 11, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    _note = MKLabel([NSString stringWithFormat:@"開始すると、選んだウィンドウだけを移動し、停止すると元へ戻します。%@で自動停止します。このパネルが前面ならEscでも停止できます。", MKSpan(_session.limit)], 11, NSFontWeightRegular, NSColor.secondaryLabelColor);
     _receiver = MKLabel(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor); _receiver.maximumNumberOfLines = 3; _receiver.hidden = YES;
     for (NSTextField *l in @[_msg, _receiver, _note]) { l.preferredMaxLayoutWidth = kCardW; [l.widthAnchor constraintEqualToConstant:kCardW].active = YES; }
     _okSC = MKLabel(@"✓ 許可済み", 12, NSFontWeightMedium, NSColor.systemGreenColor); _okAX = MKLabel(@"✓ 許可済み", 12, NSFontWeightMedium, NSColor.systemGreenColor);
@@ -611,7 +639,7 @@ enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。
     v.orientation = NSUserInterfaceLayoutOrientationVertical; v.alignment = NSLayoutAttributeLeading; v.spacing = 14; v.edgeInsets = NSEdgeInsetsMake(18, 20, 18, 20);
     [v setCustomSpacing:4 afterView:_badge];
     _panel = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, kPanelW, 560) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
-    _panel.title = @"MiniKVM Portrait"; _panel.releasedWhenClosed = NO; _panel.delegate = self; _panel.contentView = v;
+    _panel.title = [@"MiniKVM Portrait v" stringByAppendingString:kVersion]; _panel.releasedWhenClosed = NO; _panel.delegate = self; _panel.contentView = v;
     [self reloadScreens]; [self reloadChoices:nil];
 }
 - (void)fitPanel {
@@ -725,6 +753,11 @@ enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。
     if (_item) { [NSStatusBar.systemStatusBar removeStatusItem:_item]; _item = nil; }
     _output.delegate = nil; [_output orderOut:nil]; [_output close]; _output = nil; _surface = nil; _exitButton = nil; _leftLabel = _statusLabel = nil;
 }
+// iPadのKVM画面から「iPadへ表示」を押し直せるよう、出力していた画面へ操作パネルを出す。その場で一度だけ判断し、後から出すことはない
+- (void)bringBack:(MKRequest *)r {
+    if (_quitting || _session.state != MKIdle || !r.transport || r.useVirtual || gEnv()) return;
+    NSScreen *s = MKScreen(r.output); if (MKQualifies(s)) gRaise(_panel, s);
+}
 #pragma mark 操作
 - (NSAlert *)experimentAlert { // Return も Esc も「キャンセル」。続行は明示的なクリックだけ
     NSAlert *a = [NSAlert new]; a.alertStyle = NSAlertStyleCritical; a.messageText = @"仮想画面を作って表示しますか？";
@@ -796,7 +829,7 @@ enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。
     if (!_panel) return;
     MKState s = _session.state; BOOL on = s != MKIdle, sc = gSC(), ax = gAX();
     _okSC.hidden = !sc; _askSC.hidden = sc; _okAX.hidden = !ax; _askAX.hidden = ax; _perm.hidden = sc && ax;
-    int sec = (int)ceil(_session.remaining); NSString *left = [NSString stringWithFormat:@"残り%d:%02d", sec / 60, sec % 60];
+    NSString *left = [@"残り " stringByAppendingString:MKClock(_session.remaining)];
     _badge.stringValue = s == MKIdle ? @"○ 停止中" : s == MKPreparing ? @"◐ 準備中" : [NSString stringWithFormat:@"● %@を表示中   %@%@", kRoleName[_session.role], left, _session.quality.length ? [@"   " stringByAppendingString:_session.quality] : @""];
     _badge.textColor = @[NSColor.secondaryLabelColor, NSColor.systemOrangeColor, NSColor.systemGreenColor][s];
     NSString *m = _quitting ? @"仮想画面が消えたことを確かめてから終了します。" : _session.message.length ? _session.message : [self nextStep];
@@ -814,7 +847,7 @@ enum { MKUnset = 0, MKSkip = 1, MKLost = 2 }; // 窓の一覧の項目の tag。
     _goButton.enabled = !on && chosen && self.outputID; _previewButton.enabled = !on && chosen; _stopButton.enabled = on;
     _controlBox.enabled = !on || _session.request.transport;
     if (s == MKLive && _session.request.transport) _controlBox.state = _session.controlOn ? NSControlStateValueOn : NSControlStateValueOff;
-    _leftLabel.stringValue = [NSString stringWithFormat:@"MiniKVM Portrait\n\n%@\n%@\n\n%@", kRoleName[_session.role], left, _session.armed ? @"iPadから操作できます" : _session.controlOn ? @"操作の準備中" : @"表示のみ"];
+    _leftLabel.stringValue = [NSString stringWithFormat:@"MiniKVM Portrait v%@\n\n%@\n%@\n\n%@", kVersion, kRoleName[_session.role], left, _session.armed ? @"iPadから操作できます" : _session.controlOn ? @"操作の準備中" : @"表示のみ"];
     if (_statusLabel) _statusLabel.attributedStringValue = [self statusText];
     _receiver.hidden = !on || !_session.controlOn;
     if (!_receiver.hidden) _receiver.stringValue = [NSString stringWithFormat:@"受信キー %lu / 有効な命令 %lu\n最後のスクロール: %@", _session.downCount, _session.packetCount, _session.scrollText];

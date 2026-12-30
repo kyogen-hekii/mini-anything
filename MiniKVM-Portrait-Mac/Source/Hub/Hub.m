@@ -101,6 +101,8 @@ static const double kMKFlowTime = 0.165;
 static const double kMKFlowEven = 0.147;
 static const double kMKFlowWait = 0.1; // the gesture then stays open this long, so a packet up to 250 ms after the last does not split it
 static const double kMKFrame = 1.0 / 60;
+static const double kMKLead = 0.010; // a flow from rest starts this far back, less than a frame, so it can move at once without a jump
+static const double kMKFocusWait = 0.4; // the first picture waits at most this long for focus
 
 static double MKGlide(double t) {
     const double even = kMKFlowEven / kMKFlowTime, speed = 2 / (1 + even);
@@ -639,6 +641,7 @@ typedef NS_ENUM(int, MKState) { MKIdle, MKPlacing, MKOpening, MKLive, MKDone };
     CGRect _area, _screen, _target, _original, _placed, _seen;
     CGDirectDisplayID _display;
     BOOL _moved, _centered;
+    BOOL _waiting, _again; // placed but not focused yet; the one more raise was used
     int _stable;
     double _since, _delivered, _refocused;
     NSTimer *_settle, *_health, *_scroll, *_release;
@@ -759,7 +762,7 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     BOOL same = [_world axFrame:&ax] && MKNear(ax, cg, 1) && !CGRectIsNull(_seen) && MKNear(cg, _seen, 0.5);
     _seen = cg;
     _stable = same ? _stable + 1 : 0;
-    if (_stable < 2 || elapsed < 0.2) return;
+    if (_stable < 2 || (elapsed < 0.2 && !_waiting)) return;
     if (!_centered) {
         _centered = YES;
         // The app may refuse the size; keep what it allows and center that.
@@ -772,6 +775,7 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
         }
     }
     if (!CGRectContainsRect(CGRectInset(_screen, -2, -2), cg)) { [self fail:@"ウィンドウがこの画面に収まりません"]; return; }
+    if (![self settledFocus]) return;
     [_settle invalidate];
     _settle = nil;
     _placed = cg;
@@ -791,6 +795,20 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
         MKHub *me = weak;
         if (me && me->_gen == gen) [me fail:message];
     }];
+}
+
+// Only while placing, so that the first scroll after a switch is not refused for want of focus. NO asks to look again.
+// Raises once more, and only when the app is in front already and just another of its windows has the focus. Another app is
+// waited for but left alone, a system dialog is not even waited for. In the end the picture is shown without focus too:
+// looking needs none, and input checks for itself.
+- (BOOL)settledFocus {
+    int focus = [_world focus];
+    BOOL front = [_world frontmost];
+    if (focus < 0 || (focus == 1 && front)) return YES;
+    if (!_waiting) { _waiting = YES; _since = MKNow(); } // time spent here is not the placement's
+    else if (MKNow() - _since >= kMKFocusWait) return YES;
+    if (focus == 0 && front && !_again) { _again = YES; [_world raise]; }
+    return NO;
 }
 
 // Any thread. Keeps only the newest frame and at most one pending main-thread delivery.
@@ -1027,17 +1045,28 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     double rest = _scroll && same ? _total - _sent : 0, now = MKNow();
     if (_total * delta < 0) rest = 0; // reversing drops the old motion
     // A flow still moving the same way goes on from its last tick, or the next tick would only move for the time since this
-    // packet and the scroll would stutter. Never from more than a frame ago, so a late tick is no jump. All else starts now.
+    // packet and the scroll would stutter. Never from more than a frame ago, so a late tick is no jump. A flow
+    // from rest starts kMKLead ago, all else now.
     BOOL on = flow && same && _scroll && _open && _total * delta > 0 && now - _began < _duration;
+    BOOL first = flow && (!_scroll || (same && !_open)); // from rest: nothing of this gesture was posted yet
     if (!same) [self stopScroll:@"別の位置に移りました"]; // a gesture stays where it began
     _total = fmax(-1200, fmin(1200, rest + delta));
     _sent = 0;
-    if (!on) _ticked = now;
+    if (!on) _ticked = first ? now - kMKLead : now;
     _began = fmax(_ticked, now - kMKFrame);
     _duration = flow ? kMKFlowTime : fabs(delta) > 200 ? 0.30 : 0.18;
     _flow = flow;
     _scrollPoint = p;
     if (!_scroll) _scroll = [self every:kMKFrame run:^(MKHub *me) { [me scrollTick]; }];
+    if (first) {
+        // One tick ahead of the timer, with the same full check. Void once this gesture has moved, stopped or been replaced.
+        __weak MKHub *weak = self;
+        NSTimer *mine = _scroll;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MKHub *me = weak;
+            if (me && me->_scroll == mine && !me->_open) [me scrollTick];
+        });
+    }
     self.scrollStatus = flow && _open ? @"送信中" : @"送信待ち"; // no flicker within a train
     return YES;
 }

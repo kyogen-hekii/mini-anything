@@ -1,10 +1,10 @@
 ﻿# mini-anything
 
-## [MiniKVM Portrait 0.3.0（Mac版）](MiniKVM-Portrait-Mac/はじめに.md)
+## [MiniKVM Portrait 0.4.0（Mac・iPad）](MiniKVM-Portrait-Mac/はじめに.md)
 
-iPad miniの縦画面でRex、Chrome、Claude Desktopのウィンドウを切り替える試用版です。0.3.0では小さなスクロール量を送る方式を試せます。
+iPad miniの縦画面でRex、Chrome、Claude Desktopのウィンドウを切り替える試用版です。Macアプリと[iPad用ブックマーク](MiniKVM-Portrait-Mac/iPad/bookmark.txt)は、ともに0.4.0を使用してください。
 
-iPadからの操作には別配布の0.3.0用ブックマークが必要です。このリポジトリの旧版（0.1.0）用ブックマークは閲覧専用です。
+公開版のブックマークを使う前に、手元のコピーで `comet.example.invalid` または `comet-alt.example.invalid` を実際の接続先ホスト名かIPアドレスに置き換えてください。接続先を設定したファイルは公開しないでください。
 
 ## [MiniKVM Portrait Lab 0.1.0](MiniKVM-Portrait-Lab/はじめに.md)
 
@@ -16,9 +16,9 @@ Macの縦長画面を横向きに転送し、iPadで縦に戻す試作です。[
 
 iPad miniからKVM経由でMacの承認画面を読み、項目ごとに判断できます。[Macアプリとデモ](Akapen-Pad/)と[Claude Code用スキル](Akapen-Pad/akapen-pad/)を収録しています。
 
-## MiniKVM 4.0
+## MiniKVM 7.4.0
 
-[MiniKVM Desk 2.3.0](MiniKVM-KVM/README.md) では、RexとChromeのウィンドウを登録して切り替えられます。2.3.0ではChromeとClaude Desktopで読み取りスクロールを使えます。付属の試用手順はiPad版7.2.0を想定していますが、このリポジトリに含まれるiPad版は4.0です。Chrome拡張 [MiniKVM Tabs 1.0](MiniKVM-KVM/Chrome/) で専用ウィンドウのタブを切り替えられます。
+[MiniKVM Desk 2.3.0](MiniKVM-KVM/README.md) では、RexとChromeのウィンドウを登録して切り替えられます。2.3.0ではChromeとClaude Desktopで読み取りスクロールを使えます。[iPad用ブックマーク](MiniKVM-KVM/iPad/bookmark.txt)とコピー用の [Install.html](MiniKVM-KVM/iPad/Install.html) は7.4.0です。読みやすい形式の mini.js と既存の試験コードは4.0用です。Chrome拡張 [MiniKVM Tabs 1.0](MiniKVM-KVM/Chrome/) で専用ウィンドウのタブを切り替えられます。
 
 iPadからComet Pro経由でMacを操作するためのアプリです。[導入と操作手順](MiniKVM-KVM/はじめに.md)をご覧ください。
 

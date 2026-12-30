@@ -1,5 +1,6 @@
 #define MK_TESTING 1
 #import "main.m"
+#import <objc/runtime.h>
 static int gFail, gPass;
 #define OK(c) do { if (c) gPass++; else { gFail++; fprintf(stderr, "NG %d: %s\n", __LINE__, #c); } } while (0)
 
@@ -38,11 +39,11 @@ static NSScreen *gVScreen; static NSError *gVErr; static BOOL gOneX, gHold; stat
 - (void)stop { [gLog addObject:@"vd-"]; }
 @end
 @interface FakeScreen : NSScreen
-@property (nonatomic) NSRect f; @property (nonatomic) CGFloat s; @property (nonatomic) unsigned n; @property (nonatomic) BOOL lab; @property (nonatomic, copy) NSString *t;
+@property (nonatomic) NSRect f; @property (nonatomic) CGFloat s; @property (nonatomic) unsigned n; @property (nonatomic) BOOL lab; @property (nonatomic, copy) NSString *t; @property (nonatomic) double bar, dock;
 @end
 @implementation FakeScreen
 - (NSRect)frame { return self.f; }
-- (NSRect)visibleFrame { return self.f; }
+- (NSRect)visibleFrame { NSRect r = self.f; r.origin.y += self.dock; r.size.height -= self.dock + self.bar; return r; }
 - (CGFloat)backingScaleFactor { return self.s; }
 - (NSString *)localizedName { return self.t; }
 - (NSDictionary *)deviceDescription { return @{@"NSScreenNumber": @(self.n)}; }
@@ -58,6 +59,8 @@ static BOOL TSC(void) { return gHaveSC; }
 static BOOL TAX(void) { return gHaveAX; }
 static void TAskSC(void) { gAskedSC++; }
 static void TAskAX(void) { gAskedAX++; }
+static int gRaised; static NSWindow *gRaisedWin; static NSRect gRaisedAt; static NSString *gRaisedLog; static BOOL gRaisedClean; static MKController *gWatch; // パネルを出す代役。実際には出さない
+static void TRaise(NSWindow *w, NSScreen *s) { gRaised++; gRaisedWin = w; gRaisedAt = w.frame; gRaisedAt.origin = MKPanelOrigin(w.frame, s.visibleFrame); gRaisedLog = [gLog componentsJoinedByString:@" "]; gRaisedClean = gWatch && gWatch.session.state == MKIdle && !gWatch.output && !gWatch.session.controlOn; }
 static NSDictionary *Ch(int role, int pid, int wid, NSString *t) { return @{@"role": @(role), @"pid": @(pid), @"wid": @(wid), @"title": t}; }
 
 static void Wait(double s, BOOL (^done)(void)) {
@@ -84,6 +87,7 @@ static void Reset(void) {
     gLog = [NSMutableArray new]; gBegan = nil; gBeganOn = nil; gFrame = nil; gHubError = nil; gKeys = nil; gLinkRole = -1; gInputOK = gLinkOK = YES; gHubThrows = NO;
     gDowns = gPackets = 0; gHasScroll = NO; gScroll = nil; gHasFlow = gFlow = NO;
     gVErr = nil; gOneX = gHold = NO; gLate = nil; gEnvMsg = nil; gLeft = nil; gHaveSC = gHaveAX = YES;
+    gRaised = 0; gRaisedWin = nil; gRaisedLog = nil; gRaisedClean = NO; gWatch = nil;
     gFakes = @[Fake(1, @"内蔵Retina", 0, 1512, 982, 2), Fake(2, @"KVM", 1512, 2560, 1440, 1)];
     gChoices = @[Ch(1, 10, 100, @"Rex"), Ch(2, 20, 200, @"資料 - Chrome"), Ch(2, 20, 201, @"資料 - Chrome"), Ch(3, 30, 300, @"Claude")];
 }
@@ -112,9 +116,10 @@ static void geometry(NSString *dir) {
     VPCompose(s, z, 0, 0, 7, YES); // 帯なしなら対応表示も出さない
     size_t bad = 0; for (int v = 0; v < VPH; v++) for (int u = 0; u < VPW; u++) bad += z[(size_t)u * VOW + 2267 - v] != (s[(size_t)v * VPW + u] | 0xFF000000);
     OK(bad == 0);
-    bad = 0; for (int y = 0; y < VOH; y++) for (int x = 0; x < VOW; x++) { // 余白は目印以外すべて同じ暗色。帯なしの時は右に何も無い
+    const uint32_t V[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFF00FF}; // 0.4.0 の目印
+    bad = 0; for (int y = 0; y < VOH; y++) for (int x = 0; x < VOW; x++) { // 余白は目印以外すべて同じ暗色。帯なしの時、右にあるのは版の目印だけ
         if (x >= 292 && x < 2268) continue;
-        uint32_t e = x >= 96 && x < 160 && y >= 512 && y < 896 ? L[(y - 512) / 48] : 0xFF0B0D10; bad += z[(size_t)y * VOW + x] != e; }
+        uint32_t e = x >= 96 && x < 160 && y >= 512 && y < 896 ? L[(y - 512) / 48] : x >= 2352 && x < 2416 && y >= 1056 && y < 1200 ? V[(y - 1056) / 48] : 0xFF0B0D10; bad += z[(size_t)y * VOW + x] != e; }
     OK(bad == 0);
     const uint32_t M[8] = {0xFF000000, 0xFFFF0000, 0xFF00FF00, 0xFFFFFF00, 0xFF0000FF, 0xFFFF00FF, 0xFF00FFFF, 0xFFFFFFFF}; // bit0 Rex=赤, bit1 Chrome=緑, bit2 Claude=青
     for (int k = 0; k < 3 * 2 * 8 * 2; k++) { // 役割・鼓動・登録・短いスクロールの全組み合わせ。帯は従来のまま、増えるのは 4 枚だけ
@@ -239,7 +244,7 @@ static void live(NSString *dir) {
 static void failures(void) {
     MKController *c; NSArray<void (^)(MKController *)> *stops = @[
         ^(MKController *x) { gHubError(@"窓が閉じました。"); }, ^(MKController *x) { CGImageRef i = Img(720, 988); gFrame(i, @""); CGImageRelease(i); },
-        ^(MKController *x) { [x.session second:CACurrentMediaTime() + 1801]; }, ^(MKController *x) { gEnvMsg = @"画面がロックされています。"; [x.session second:CACurrentMediaTime()]; },
+        ^(MKController *x) { [x.session second:CACurrentMediaTime() + 14401]; OK([x.session.message isEqual:@"4時間たったため自動停止しました。"]); }, ^(MKController *x) { gEnvMsg = @"画面がロックされています。"; [x.session second:CACurrentMediaTime()]; },
         ^(MKController *x) { gFakes = @[gFakes[0]]; [x screensChanged:nil]; }, ^(MKController *x) { gFakes = @[gFakes[1]]; [x screensChanged:nil]; },
         ^(MKController *x) { gFakes = @[gFakes[0], Fake(2, @"KVM", 1512, 1920, 1080, 1)]; [x screensChanged:nil]; }, ^(MKController *x) { [x suspended:nil]; },
         ^(MKController *x) { NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53]; OK(![x handleKey:e]); },
@@ -250,7 +255,8 @@ static void failures(void) {
         OK(ok);
     }
     c = Ready(); [c go:nil]; [c.session second:CACurrentMediaTime() + 1799]; OK(c.session.state == MKIdle); // 映像が来ないまま20秒超
-    c = Ready(); [c go:nil]; Arm(c); [c.session second:CACurrentMediaTime() + 1799]; OK(c.session.state == MKLive); [c stop:nil];
+    c = Ready(); [c go:nil]; Arm(c); for (NSNumber *t in @[@1801, @14399]) { [c.session second:CACurrentMediaTime() + t.doubleValue]; OK(c.session.state == MKLive && c.session.armed); } // 以前の30分では止まらない
+    [gLog removeAllObjects]; gKeys(@"tap", 1, 1); OK([Log() isEqual:@"tap 1,1"]); [c stop:nil]; // iPad が操作を休んでいた間も受付は続き、再開できる
     c = Ready(); [c go:nil]; Arm(c); gFakes = @[gFakes[0], Fake(2, @"KVM", -2560, 2560, 1440, 1)]; [c screensChanged:nil]; OK(c.session.state == MKLive && c.output.frame.origin.x == -2560); [c stop:nil]; // 位置だけの変化は追従
     c = Ready(); gLinkOK = NO; [c go:nil]; gFrame(gGood, @""); Spin(0.1); [c.session heartbeat]; Spin(0.1); // 受付に失敗したら帯なしの表示だけ
     OK(c.session.state == MKLive && !c.session.controlOn && Px(Shown(c), 2360, 520) == 0xFF0B0D10 && Px(Shown(c), 2267, 0) == 0xFFFF0000); [c stop:nil];
@@ -305,6 +311,147 @@ static void status(NSString *dir) { // 左余白と操作パネルの受信状�
     [c stop:nil]; OK(!c.statusLabel && c.receiver.hidden && !c.session.downCount && !c.session.packetCount);
     c = Ready(); [c preview:nil]; OK(!c.statusLabel && c.receiver.hidden); [c stop:nil];
 }
+// 版の目印: 3 枚のすべての画素と周囲、向き、画面に出した時の重なりを、合成の定数を使わずに確かめる
+static const uint32_t kMarkWant[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFF00FF};
+static BOOL Marked(CGImageRef i) {
+    if (!i || CGImageGetWidth(i) != 2560 || CGImageGetHeight(i) != 1440) return NO;
+    CFDataRef d = CGDataProviderCopyData(CGImageGetDataProvider(i)); const uint32_t *p = (const uint32_t *)CFDataGetBytePtr(d); size_t rb = CGImageGetBytesPerRow(i) / 4, bad = 0;
+    for (int y = 992; y < 1440; y++) for (int x = 2268; x < 2560; x++) bad += (p[y * rb + x] | 0xFF000000) != (x >= 2352 && x < 2416 && y >= 1056 && y < 1200 ? kMarkWant[(y - 1056) / 48] : 0xFF0B0D10);
+    CFRelease(d); return !bad;
+}
+static void marker(NSString *dir) {
+    for (int k = 0; k < 4 * 2 * 8 * 2; k++) { // 役割 (なしも含む)・鼓動・登録・短いスクロールのどれにも左右されない
+        CGImageRef i = VPComposeImage(k % 2 ? gGood : NULL, NULL, k % 4, k / 4 % 2, k / 8 % 8, k / 64); OK(Marked(i)); if (k % 64 > 3) { CGImageRelease(i); continue; }
+        for (int b = 0; b < 3; b++) { int t = 1056 + b * 48; // 各枚の四隅
+            OK(Px(i, 2352, t) == kMarkWant[b] && Px(i, 2415, t) == kMarkWant[b] && Px(i, 2352, t + 47) == kMarkWant[b] && Px(i, 2415, t + 47) == kMarkWant[b]); }
+        OK(Px(i, 2351, 1056) == 0xFF0B0D10 && Px(i, 2416, 1199) == 0xFF0B0D10 && Px(i, 2352, 1055) == 0xFF0B0D10 && Px(i, 2415, 1200) == 0xFF0B0D10); CGImageRelease(i);
+    }
+    MKController *c = Ready(); [c go:nil]; OK(Marked(Shown(c))); // 映像が来る前
+    Arm(c); OK(Marked(Shown(c)) && Px(Shown(c), 2360, 910) == 0xFFFF00FF); // 短いスクロールに未対応の Link でも出る
+    gHasFlow = gFlow = YES; [c.session heartbeat]; Wait(2, ^BOOL { return Px(Shown(c), 2360, 910) == 0xFF00FFFF; }); OK(Marked(Shown(c)) && Px(Shown(c), 2360, 910) == 0xFF00FFFF);
+    // 実際の出力窓の中身を描き、上下左右が入れ替わらず、文字やボタンにも隠れないことを見る
+    NSView *v = c.output.contentView; NSRect a = v.bounds; OK(NSEqualRects(a, NSMakeRect(0, 0, 2560, 1440)) && NSEqualRects(c.surface.frame, a));
+    for (NSView *s in v.subviews) if (s != c.surface) OK(NSMaxX(s.frame) <= 292 && NSMaxY(s.frame) <= 512);
+    NSBitmapImageRep *b = [v bitmapImageRepForCachingDisplayInRect:a]; [v cacheDisplayInRect:a toBitmapImageRep:b]; double z = b.pixelsWide / 2560.;
+    BOOL (^at)(double, double, uint32_t) = ^BOOL(double x, double y, uint32_t w) { NSColor *q = [b colorAtX:(NSInteger)((x + 0.5) * z) y:(NSInteger)((y + 0.5) * z)]; // 描かれた値そのもの。色空間の変換は挟まない
+        return q && fabs(q.redComponent - ((w >> 16) & 255) / 255.) < 0.02 && fabs(q.greenComponent - ((w >> 8) & 255) / 255.) < 0.02 && fabs(q.blueComponent - (w & 255) / 255.) < 0.02; };
+    for (int i = 0; i < 3; i++) for (int e = 0; e < 5; e++) OK(at(2352 + (const int[]){2, 61, 2, 61, 32}[e], 1056 + i * 48 + (const int[]){2, 2, 45, 45, 24}[e], kMarkWant[i]));
+    OK(at(2348, 1130, 0xFF0B0D10) && at(2420, 1130, 0xFF0B0D10) && at(2384, 1050, 0xFF0B0D10) && at(2384, 1206, 0xFF0B0D10) && at(128, 536, 0xFF00FFFF) && at(2384, 536, 0xFFFF00FF)); // 以前の目印と帯も元の位置
+    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"output-040.png"] atomically:YES]);
+    gKeys(@"web", 0, 0); Wait(1, ^BOOL { return c.session.role == 2; }); Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); OK(Px(Shown(c), 2360, 520) == 0xFF0B0D10 && Marked(Shown(c))); // 切替中
+    Arm(c); c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); OK(Px(Shown(c), 2360, 520) == 0xFF0B0D10 && Marked(Shown(c))); // 表示のみ
+    [c stop:nil]; c = Ready(); [c preview:nil]; gFrame(gGood, @""); OK(Shown(c) == gGood); [c stop:nil]; // Mac内の確認には何も描き足さない
+}
+static double Widest(NSTextField *l) { // 折り返さない時の最も長い行の幅
+    double w = 0; for (NSString *s in [l.stringValue componentsSeparatedByString:@"\n"]) w = MAX(w, ceil([s sizeWithAttributes:@{NSFontAttributeName: l.font}].width)); return w;
+}
+static void version(NSString *dir) { // 版の表示、残り時間、4時間の案内
+    NSString *src = [@__FILE__ stringByDeletingLastPathComponent]; NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:[src stringByAppendingPathComponent:@"Info.plist"]];
+    OK([kVersion isEqual:@"0.4.0"] && [p[@"CFBundleShortVersionString"] isEqual:kVersion] && [p[@"CFBundleVersion"] isEqual:@"5"] && [p[@"CFBundleIdentifier"] isEqual:@"local.minikvm.portrait"]);
+    const double t[9] = {14400, 14399.2, 14399, 3600, 3599.5, 3599, 59, 0, -5}; NSArray *w = @[@"4:00:00", @"4:00:00", @"3:59:59", @"1:00:00", @"1:00:00", @"0:59:59", @"0:00:59", @"0:00:00", @"0:00:00"];
+    for (int i = 0; i < 9; i++) OK([MKClock(t[i]) isEqual:w[i]]);
+    OK([MKSpan(14400) isEqual:@"4時間"] && [MKSpan(1800) isEqual:@"30分"] && [MKSpan(5400) isEqual:@"90分"]);
+    MKController *c = Ready(); OK(c.session.limit == 14400 && [c.panel.title isEqual:@"MiniKVM Portrait v0.4.0"]);
+    BOOL told = NO; for (NSView *v in c.panel.contentView.subviews) if ([v isKindOfClass:NSTextField.class]) { NSString *s = ((NSTextField *)v).stringValue; told |= [s containsString:@"4時間で自動停止します"]; OK(![s containsString:@"30分"]); } OK(told);
+    // 題名は、閉じるなどのボタンを除いた幅に収まる
+    double tw = [c.panel.title sizeWithAttributes:@{NSFontAttributeName: [NSFont titleBarFontOfSize:0]}].width; OK(tw < kPanelW - 2 * NSMaxX([c.panel standardWindowButton:NSWindowZoomButton].frame));
+    NSString *(^texts)(void) = ^{ NSMutableArray *a = [NSMutableArray new]; for (NSView *v in c.panel.contentView.subviews) if ([v isKindOfClass:NSTextField.class]) [a addObject:((NSTextField *)v).stringValue]; return [a componentsJoinedByString:@"\n"]; };
+    NSTextField *l; BOOL (^room)(void) = ^BOOL { [c refresh]; NSTextField *x = c.leftLabel; return Fits(x) && Widest(x) <= NSWidth(x.frame) - 4 && [x.stringValue hasPrefix:@"MiniKVM Portrait v0.4.0\n"]; };
+    [c go:nil]; l = c.leftLabel; OK(room() && [l.stringValue containsString:@"\n残り 4:00:00\n"] && [l.stringValue hasSuffix:@"操作の準備中"]);
+    for (int r = 1; r <= 3; r++) { // どの役割・状態でも余白の枠と操作パネルに収まる
+        if (r > 1) { gKeys(r == 2 ? @"web" : @"claude", 0, 0); Wait(1, ^BOOL { return c.session.role == r; }); OK(room()); Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); } // 前の役割の帯が消えてから確かめ直す
+        Arm(c); gFrame(gGood, @"縮小 元画素2880×3952"); OK(c.session.role == r && room() && [l.stringValue hasSuffix:@"iPadから操作できます"]); PanelPNG(c, dir, @"panel-040.png", NSAppearanceNameAqua);
+    }
+    [c.session second:CACurrentMediaTime() + 3661]; OK([l.stringValue containsString:@"\n残り 2:58:"] && room() && [texts() containsString:@"残り 2:58:"]);
+    [c.session second:CACurrentMediaTime() + 14390]; OK([l.stringValue containsString:@"\n残り 0:00:"] && room());
+    [c.session second:CACurrentMediaTime()]; NSView *v = c.output.contentView; NSRect m = NSMakeRect(0, 0, VOX, 560); NSBitmapImageRep *b = [v bitmapImageRepForCachingDisplayInRect:m]; [v cacheDisplayInRect:m toBitmapImageRep:b];
+    OK([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"margin-040.png"] atomically:YES]);
+    c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; OK(room() && [l.stringValue hasSuffix:@"表示のみ"]); [c stop:nil];
+}
+static void suspends(void) { // 休止・消灯・ユーザ切替・終了の実際の通知で、受付を解き、窓を戻し、出力を閉じる。通知はこのプロセスの中だけに流す
+    NSNotificationCenter *w = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSString *n in @[NSWorkspaceScreensDidSleepNotification, NSWorkspaceWillSleepNotification, NSWorkspaceSessionDidResignActiveNotification, @"screens", @"quit"]) {
+        MKController *c = Ready(); [c observe]; [c go:nil]; Arm(c); OK(c.session.armed); [gLog removeAllObjects];
+        if ([n isEqual:@"screens"]) { gFakes = @[gFakes[0]]; [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp]; }
+        else if ([n isEqual:@"quit"]) [c quit:nil];
+        else [w postNotificationName:n object:NSWorkspace.sharedWorkspace];
+        OK(c.session.state == MKIdle && [Log() isEqual:[n isEqual:@"quit"] ? @"link- hub- quit" : @"link- hub-"] && !c.output && !c.session.controlOn && gLinkRole == 0);
+        [gLog removeAllObjects]; gKeys(@"tap", 1, 1); gKeys(@"web", 0, 0); [c.session heartbeat]; Spin(0.02); OK(!gLog.count && c.session.state == MKIdle); // 勝手に再開しない
+        [w removeObserver:c]; [NSNotificationCenter.defaultCenter removeObserver:c]; [NSDistributedNotificationCenter.defaultCenter removeObserver:c]; [c applicationWillTerminate:[NSNotification notificationWithName:@"x" object:nil]];
+    }
+}
+@interface SpyWindow : NSWindow // 何が呼ばれたかだけを残し、画面へは出さない
+@property (nonatomic) BOOL shown, here;
+@property (nonatomic) NSRect at; // 頼まれた位置
+@end
+@implementation SpyWindow
+- (BOOL)isVisible { return self.shown; }
+- (BOOL)isOnActiveSpace { return self.here; }
+- (void)setFrameOrigin:(NSPoint)p { [gLog addObject:@"move"]; self.at = (NSRect){p, self.frame.size}; } // 代役の画面は実在しないので、頼まれた位置だけを残す
+- (void)orderFrontRegardless { [gLog addObject:@"front"]; }
+- (void)orderFront:(id)x { [gLog addObject:@"orderFront"]; }
+- (void)orderOut:(id)x { [gLog addObject:@"out"]; }
+- (void)makeKeyWindow { [gLog addObject:@"key"]; }
+- (void)makeMainWindow { [gLog addObject:@"main"]; }
+- (void)makeKeyAndOrderFront:(id)x { [gLog addObject:@"keyFront"]; }
+@end
+static void remoteStop(MKController *c) { gKeys(@"stop", 0, 0); Wait(1, ^BOOL { return c.session.state == MKIdle; }); }
+static void expire(MKController *c) { [c.session second:CACurrentMediaTime() + 14401]; }
+static void comeback(void) { // iPadからの停止と時間切れの後だけ、操作パネルをKVMの画面へ出す
+    MKController *(^Go)(void) = ^{ MKController *c = Ready(); gWatch = c; [c.panel setFrameOrigin:NSMakePoint(100, 100)]; [c go:nil]; Arm(c); [gLog removeAllObjects]; return c; };
+    const NSRect kvm = NSMakeRect(1512, 0, 2560, 1440); MKController *c;
+    for (int k = 0; k < 2; k++) {
+        c = Go(); if (k) expire(c); else remoteStop(c);
+        OK(gRaised == 1 && gRaisedWin == c.panel && gRaisedClean && [gRaisedLog isEqual:@"link- hub-"]); // 窓を戻し、出力を閉じた後に一度だけ
+        OK(NSContainsRect(kvm, gRaisedAt) && fabs(NSMidX(gRaisedAt) - NSMidX(kvm)) <= 1 && fabs(NSMidY(gRaisedAt) - NSMidY(kvm)) <= 1);
+        OK([c.session.message isEqual:k ? @"4時間たったため自動停止しました。" : @"iPadから停止しました。"] && c.goButton.enabled);
+        Spin(0.1); [c.session second:CACurrentMediaTime()]; [c screensChanged:nil]; [c refresh]; OK(gRaised == 1 && [Log() isEqual:@"link- hub-"] && c.session.state == MKIdle); // 勝手に始めず、後からもう一度出ることもない
+        [NSApp sendAction:c.goButton.action to:c.goButton.target from:c.goButton]; OK([Log() isEqual:@"link- hub- link+ hub+"] && c.session.state == MKPreparing); [c stop:nil]; OK(gRaised == 1); // 押せば始まる
+    }
+    // 位置: 収まっていれば動かさない。メニューバーとDockを避け、負の座標の画面でもはみ出さない
+    c = Go(); [c.panel setFrameOrigin:NSMakePoint(1600, 200)]; double y = NSMaxY(c.panel.frame); remoteStop(c); OK(gRaised == 1 && NSMinX(gRaisedAt) == 1600 && fabs(NSMaxY(gRaisedAt) - y) < 1); // 高さは文の長さで変わるので上端で比べる
+    c = Go(); FakeScreen *b = Fake(2, @"KVM", -2560, 2560, 1440, 1); b.bar = 25; b.dock = 80; gFakes = @[gFakes[0], b]; [c.panel setFrameOrigin:NSMakePoint(-2000, 10)]; expire(c); OK(gRaised == 1 && NSContainsRect(NSMakeRect(-2560, 80, 2560, 1335), gRaisedAt));
+    NSPoint p = MKPanelOrigin(NSMakeRect(0, 0, 500, 700), NSMakeRect(100, 50, 400, 600)); OK(p.x == 100 && p.y == -50); // 入りきらなければ左上を見せる
+    c = Go(); c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; expire(c); OK(gRaised == 1); // 表示だけの出力でも時間切れなら出す
+    // 出してはいけない停止
+    NSArray<void (^)(MKController *)> *never = @[
+        ^(MKController *x) { [x stop:nil]; }, ^(MKController *x) { Clicks(x.exitButton); }, ^(MKController *x) { [x suspended:nil]; }, ^(MKController *x) { gHubError(@"窓が閉じました。"); },
+        ^(MKController *x) { gEnvMsg = @"画面がロックされています。"; [x.session second:CACurrentMediaTime()]; }, // ロック
+        ^(MKController *x) { gEnvMsg = @"画面がロックされています。"; remoteStop(x); }, ^(MKController *x) { gEnvMsg = @"このユーザの画面が操作中ではありません。"; expire(x); }, // 停止と同時のロックやユーザ切替
+        ^(MKController *x) { gFakes = @[gFakes[0]]; [x screensChanged:nil]; }, ^(MKController *x) { gFakes = @[gFakes[0]]; remoteStop(x); }, ^(MKController *x) { gFakes = @[gFakes[0]]; expire(x); }, // 出力先が外れた
+        ^(MKController *x) { gFakes = @[gFakes[0], Fake(7, @"別のKVM", 1512, 2560, 1440, 1)]; remoteStop(x); }, // 同じ大きさの別の画面
+        ^(MKController *x) { gFakes = @[gFakes[0], Fake(2, @"KVM", 1512, 1920, 1080, 1)]; expire(x); }, ^(MKController *x) { ((FakeScreen *)gFakes[1]).lab = YES; remoteStop(x); },
+        ^(MKController *x) { gHubThrows = YES; remoteStop(x); }, ^(MKController *x) { gHubThrows = YES; expire(x); }, // 窓を戻せたか分からない
+        ^(MKController *x) { gKeys(@"stop", 0, 0); [x suspended:nil]; }, // 停止の合図が届く前にロックされた
+        ^(MKController *x) { [x quit:nil]; }, ^(MKController *x) { gKeys(@"stop", 0, 0); [x quit:nil]; }, ^(MKController *x) { [x applicationWillTerminate:[NSNotification notificationWithName:@"x" object:nil]]; }];
+    for (void (^f)(MKController *) in never) {
+        c = Go(); NSPoint was = c.panel.frame.origin; double top = NSMaxY(c.panel.frame); f(c); Spin(0.03);
+        BOOL ok = c.session.state == MKIdle && !gRaised && c.panel.frame.origin.x == was.x && fabs(NSMaxY(c.panel.frame) - top) < 1; // 高さは文の長さで変わるので上端で比べる
+        if (!ok) fprintf(stderr, "never case %lu\n", (unsigned long)[never indexOfObject:f]);
+        OK(ok); gEnvMsg = nil; gHubThrows = NO; [c refresh]; [c screensChanged:nil]; Spin(0.02); OK(!gRaised); // 事情が解けても、後からは出さない
+    }
+    c = Ready(); gWatch = c; [c go:nil]; [c.session second:CACurrentMediaTime() + 21]; OK(c.session.state == MKIdle && !gRaised); // 映像が届かない失敗
+    c = Ready(); gWatch = c; [c preview:nil]; gFrame(gGood, @""); expire(c); OK(c.session.state == MKIdle && !gRaised); // Mac内の確認
+    for (int k = 0; k < 2; k++) { // 仮想画面の実験
+        c = Ready(); gWatch = c; [c.sources selectItemAtIndex:[c.sources indexOfItemWithRepresentedObject:kVirtualTag]]; c.confirm = ^BOOL { return YES; };
+        FakeScreen *v = Fake(9, @"MiniKVM Portrait Lab", 9000, 720, 988, 2); v.lab = YES; gVScreen = v; gFakes = [gFakes arrayByAddingObject:v];
+        [c go:nil]; Arm(c); OK(c.session.armed && c.session.request.useVirtual); if (k) expire(c); else remoteStop(c); Spin(0.1); OK(c.session.state == MKIdle && !gRaised);
+    }
+    // 終了の確認中と、動いている間は、直接呼ばれても出さない
+    c = Go(); MKRequest *r = c.session.request; [c bringBack:r]; OK(!gRaised); [c stop:nil];
+    [c setValue:@YES forKey:@"_quitting"]; [c bringBack:r]; OK(!gRaised); [c setValue:@NO forKey:@"_quitting"]; [c bringBack:r]; OK(gRaised == 1);
+    // 出し方: 前へ出すだけ。キーウィンドウにもアプリの切替にもしない
+    __block int activated = 0; NSMutableArray *undo = [NSMutableArray new];
+    for (NSString *n in @[@"activateIgnoringOtherApps:", @"activate"]) {
+        Method m = class_getInstanceMethod(NSApplication.class, NSSelectorFromString(n)); if (!m) continue;
+        IMP old = method_setImplementation(m, imp_implementationWithBlock(^(id s) { activated++; })); [undo addObject:^{ method_setImplementation(m, old); }];
+    }
+    SpyWindow *w = [[SpyWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES]; w.releasedWhenClosed = NO; [gLog removeAllObjects];
+    FakeScreen *s = Fake(2, @"KVM", 1512, 2560, 1440, 1); NSRect old = w.frame; w.shown = w.here = YES; MKRaise(w, s); OK(!gLog.count && NSEqualRects(w.frame, old)); gHeadless = NO; // テスト中は本物を呼んでも動かず、出ない。ここから先は記録するだけの窓にしか使わない
+    MKRaise(w, s); OK([Log() isEqual:@"move front"] && NSContainsRect(kvm, w.at)); [gLog removeAllObjects]; // 位置を決めてから出す
+    w.here = NO; MKRaise(w, s); OK([Log() isEqual:@"out move front"]); [gLog removeAllObjects]; w.shown = NO; MKRaise(w, s); OK([Log() isEqual:@"move front"]);
+    gHeadless = YES; w.shown = NO; for (void (^u)(void) in undo) u(); OK(!activated && !NSApp.active && !NSApp.keyWindow);
+}
 static void panel(NSString *dir) {
     Reset(); gHaveSC = gHaveAX = NO; MKController *c = [MKController new]; PanelPNG(c, dir, @"panel-permission.png", NSAppearanceNameAqua);
     Reset(); c = [MKController new]; PanelPNG(c, dir, @"panel-default.png", NSAppearanceNameAqua);
@@ -314,9 +461,9 @@ static void panel(NSString *dir) {
 int main(int n, char **v) {
     @autoreleasepool {
         gHeadless = YES; [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
-        gScreens = TScreens; gFacts = TFacts; gEnv = TEnv; gSupport = TSupport; gLab = TLab; gSC = TSC; gAX = TAX; gAskSC = TAskSC; gAskAX = TAskAX;
+        gScreens = TScreens; gFacts = TFacts; gEnv = TEnv; gSupport = TSupport; gLab = TLab; gSC = TSC; gAX = TAX; gAskSC = TAskSC; gAskAX = TAskAX; gRaise = TRaise;
         NSString *dir = n > 1 ? @(v[1]) : @"."; gGood = Img(VPW, VPH);
-        geometry(dir); screens(); choices(); defaults(); flow(); live(dir); failures(); virtualDisplay(); status(dir); panel(dir);
+        geometry(dir); screens(); choices(); defaults(); flow(); live(dir); failures(); virtualDisplay(); status(dir); marker(dir); version(dir); suspends(); comeback(); panel(dir);
         for (NSWindow *w in NSApp.windows) OK(!w.visible);
         printf("%s 成功 %d 失敗 %d\n", gFail ? "NG" : "OK", gPass, gFail);
     }

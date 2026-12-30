@@ -58,6 +58,8 @@ static int Red(CGImageRef image, int x, int y) { // top-left origin
 @property CGFloat minWidth;
 @property int focusValue, raises, captures, ends;
 @property BOOL covered, gone, captureFails;
+@property BOOL active; // the app is in front although focusValue is 0: another of its windows has the focus
+@property (copy) void (^onRaise)(FakeWorld *w);
 @property NSString *block;
 @property (copy) void (^image)(CGImageRef);
 @property NSMutableArray *events;
@@ -79,8 +81,8 @@ static int Red(CGImageRef image, int x, int y) { // top-left origin
 - (BOOL)axFrame:(CGRect *)out { *out = _now; return !_gone; }
 - (BOOL)cgFrame:(CGRect *)out { *out = _now; return !_gone; }
 - (void)setFrame:(CGRect)r { r.size.width = fmax(r.size.width, _minWidth); _now = r; }
-- (void)raise { _raises++; }
-- (BOOL)frontmost { return _focusValue == 1; }
+- (void)raise { _raises++; if (_onRaise) _onRaise(self); }
+- (BOOL)frontmost { return _focusValue == 1 || _active; }
 - (int)focus { return _focusValue; }
 - (BOOL)clearAt:(CGPoint)p { return !_covered; }
 - (void)post:(CGEventRef)e {
@@ -418,7 +420,8 @@ static double Curve(double t, double even) { // MKGlide for any timing
 
 // Packets this far apart in one direction, seen at exact 60 Hz ticks. The arithmetic runs for any timing; with a Hub,
 // its real input: and scrollTick run beside it on a hand-set clock and must post the same at every tick. The Hub always gets
-// a packet at the packet's own time; "on" is whether the motion then goes on from the tick before it, as the Hub's does.
+// a packet at the packet's own time; "on" is whether the motion then goes on from the tick before it, as the Hub's does, and
+// whether the first packet starts kMKLead back. The run loop never runs here, so the Hub's early tick stays out: see TestFirst.
 static Pace Train(double gap, double time, double flat, BOOL on, MKHub *h, FakeWorld *w, BOOL *ok) {
     static const int packets = 40, warm = 5, size = 216; // flow15 in points
     Pace r = { .low = 1e9, .join = 1e9 };
@@ -434,7 +437,7 @@ static Pace Train(double gap, double time, double flat, BOOL on, MKHub *h, FakeW
             total = fmin(1200, total - sent + size);
             sent = 0;
             double at = start + fed * gap, tick = start + (k - 1) / 60.0;
-            began = on && sum && at - began < time ? fmax(tick, at - 1 / 60.0) : at;
+            began = on && !fed ? at - kMKLead : on && sum && at - began < time ? fmax(tick, at - 1 / 60.0) : at;
             if (h) { gClock = at; *ok = *ok && [h input:@"flow15" x:765 y:1049]; }
         }
         int want = (int)lround(total * Curve((now - began) / time, flat / time)), d = want - sent;
@@ -661,6 +664,150 @@ static void TestFlow(void) {
     [h stop];
 }
 
+// From a switch to the first scroll. Placement is confirmed after three looks 80 ms apart, so not before 0.24 s.
+static void TestSwitch(void) {
+    void (^fixes)(FakeWorld *) = ^(FakeWorld *w) { if (w.raises == 2) w.focusValue = 1; };
+    FakeWorld *w = [FakeWorld new];
+    w.focusValue = 0; w.active =YES; w.onRaise = fixes;
+    MKHub *h = Start(w, 1.0);
+    BOOL ok = gFrames >= 1 && !gErrors && w.captures == 1 && w.raises == 2 && [h input:@"flow7" x:765 y:1049];
+    Spin(kDone);
+    CHECK(ok && Match(w, @"BC+E") && ScrollSum(w) == -216 && w.raises == 2, "switch, another window of the app focused: one more raise, first scroll arrives whole");
+    [h stop];
+
+    w = [FakeWorld new];
+    w.focusValue = 0; w.active =YES;
+    h = Start(w, 1.5);
+    CHECK(gFrames >= 1 && !gErrors && w.captures == 1 && w.raises == 2, "switch, focus never comes: raised once more only, still shown");
+    ok = ![h input:@"flow7" x:765 y:1049];
+    w.focusValue = 1;
+    Spin(kDone);
+    CHECK(ok && !w.events.count, "switch, focus never comes: first scroll refused, not replayed later");
+    [h stop];
+
+    w = [FakeWorld new];
+    w.focusValue = 0; w.active =YES; w.minWidth = 900; // placed twice
+    h = Start(w, 1.5);
+    CHECK(gFrames >= 1 && !gErrors && w.raises == 2, "switch, window centered again: still one more raise only");
+    [h stop];
+
+    w = [FakeWorld new];
+    w.focusValue = 0;
+    h = Start(w, 1.5);
+    CHECK(gFrames >= 1 && !gErrors && w.raises == 1, "switch, another app in front: left alone, still shown");
+    [h stop];
+
+    w = [FakeWorld new];
+    w.focusValue = -1; w.active =YES;
+    h = Start(w, 1.0);
+    CHECK(gFrames >= 1 && !gErrors && w.raises == 1, "switch, system dialog: left alone, still shown");
+    [h stop];
+
+    w = [FakeWorld new];
+    w.focusValue = 0;
+    h = Start(w, 0.4);
+    ok = !gFrames && !w.captures;
+    w.focusValue = 1;
+    Spin(0.4);
+    CHECK(ok && gFrames >= 1 && w.captures == 1 && w.raises == 1 && [h input:@"flow7" x:765 y:1049], "switch, app slow to come to the front: picture waits, no raise, first scroll accepted");
+
+    // Live now, the app still in front but its focus elsewhere.
+    Spin(0.05);
+    w.focusValue = 0; w.active =YES;
+    Spin(kDone);
+    CHECK(Match(w, @"BC*") && w.raises == 1, "live, another window of the app takes the focus: scroll stops, no raise");
+    [h stop];
+
+    // Placement confirmed only just in time, on a hand-set clock: the wait for focus is no placement failure.
+    w = [FakeWorld new];
+    w.focusValue = 0;
+    double t = gClock = MKNow();
+    h = Start(w, 0);
+    for (NSNumber *at in @[ @2.30, @2.38, @2.46, @2.54, @2.80 ]) { gClock = t + at.doubleValue; [h settle]; }
+    ok = !gErrors && !w.captures;
+    gClock = t + 2.90; [h settle];
+    CHECK(ok && !gErrors && w.captures == 1 && w.raises == 1, "switch, placed late and no focus: waits its own 0.4 s, then shown");
+    [h stop];
+    gClock = 0;
+}
+
+// Runs what was sent to the main queue. With the clock set by hand, a timer that gets in as well finds nothing to move.
+static void Drain(void) { Spin(0.003); }
+
+// Exact 60 Hz ticks from the given one until the gesture is closed.
+static void Ticks(MKHub *h, FakeWorld *w, double start, int from) {
+    for (int k = from; k <= 30 && ![Phases(w) hasSuffix:@"E"]; k++) { gClock = start + k / 60.0; [h scrollTick]; }
+}
+
+// The tick ahead of the timer that starts a flow from rest.
+static void TestFirst(void) {
+    FakeWorld *w = [FakeWorld new];
+    MKHub *h = Start(w, 1.0);
+    const int frame = (int)lround(216 * MKGlide(kMKFrame / kMKFlowTime)), lead = (int)lround(216 * MKGlide(kMKLead / kMKFlowTime));
+    double t = gClock = MKNow();
+    BOOL ok = [h input:@"flow15" x:765 y:1049] && !w.events.count && [h.scrollStatus isEqual:@"送信待ち"];
+    Drain();
+    CHECK(ok && Match(w, @"B") && ScrollSum(w) == lead && lead > 0 && lead < frame, "first flow: moves before the first frame is over, by less than a frame's worth");
+    Ticks(h, w, t, 1);
+    ok = YES;
+    for (NSUInteger i = 1; i < w.events.count; i++) ok = ok && Delta(w, i) <= frame + 1 && (i > 8 || Delta(w, i) >= frame - 1); // 8 ticks at even speed
+    CHECK(ok && Match(w, @"BC{8,}E") && ScrollSum(w) == 216, "first flow: then even, no jump, exact total, one gesture");
+
+    Clear(w);
+    t = gClock = MKNow();
+    ok = YES;
+    for (int i = 0; i < 3; i++) ok = ok && [h input:@"flow15" x:765 y:1049];
+    Drain();
+    ok = ok && Match(w, @"B") && ScrollSum(w) == (int)lround(648 * MKGlide(kMKLead / kMKFlowTime));
+    Ticks(h, w, t, 1);
+    CHECK(ok && Match(w, @"BC+E") && ScrollSum(w) == 648, "first flow, three packets at once: one early tick, exact total");
+
+    Clear(w);
+    t = gClock = MKNow();
+    ok = [h input:@"up" x:765 y:1049];
+    gClock = t + kMKFrame; [h scrollTick];
+    ok = ok && ScrollSum(w) == (int)lround(160 * MKEase(kMKFrame / 0.18));
+    Ticks(h, w, t, 2);
+    CHECK(ok && Match(w, @"BC+E") && ScrollSum(w) == 160, "old scrolls: start as before");
+
+    // Trouble between the packet and its early tick: silence, also after the trouble is gone.
+    [[h valueForKey:@"_health"] invalidate]; // as in TestScroll: the tick alone must notice
+    int raises = w.raises;
+    for (int i = 0; i < 6; i++) {
+        CGRect was = w.now;
+        Clear(w);
+        gClock = MKNow();
+        ok = [h input:@"flow15" x:765 y:1049];
+        if (i < 2) w.focusValue = 0;
+        if (i == 1) w.active =YES;
+        if (i == 2) w.focusValue = -1;
+        if (i == 3) w.covered = YES;
+        if (i == 4) w.now = CGRectOffset(was, 30, 0);
+        if (i == 5) w.block = @"lock";
+        Drain();
+        ok = ok && [h.scrollStatus hasPrefix:@"中断（未送信）"];
+        w.focusValue = 1; w.active =w.covered = NO; w.now = was; w.block = nil;
+        gClock = 0;
+        Spin(0.1);
+        CHECK(ok && !w.events.count && w.raises == raises, ((const char *[]){"early tick, another app in front: nothing posted, no raise, no replay",
+              "early tick, another window focused", "early tick, system dialog", "early tick, covered", "early tick, moved", "early tick, locked"})[i]);
+    }
+
+    // The gesture is gone before its early tick.
+    Clear(w);
+    [h input:@"flow15" x:765 y:1049]; [h input:@"flow8" x:1100 y:1049];
+    Spin(kDone);
+    CHECK(Match(w, @"BC*E") && ScrollSum(w) == 6 && Near(CGEventGetLocation(Event(w, 0)), CGPointMake(690.25, 530.75)), "early tick, another pane first: only the new gesture moves");
+    Clear(w);
+    [h input:@"flow15" x:765 y:1049]; [h input:@"tap" x:765 y:1049];
+    Spin(0.2);
+    CHECK(w.events.count == 2 && CGEventGetType(Event(w, 0)) == kCGEventLeftMouseDown && CGEventGetType(Event(w, 1)) == kCGEventLeftMouseUp, "early tick, tap first: only the tap");
+    Clear(w);
+    [h input:@"flow15" x:765 y:1049]; [h stop];
+    Spin(0.1);
+    CHECK(!w.events.count, "early tick, stopped first: nothing posted");
+}
+
 int main(void) {
     @autoreleasepool {
         CGPoint p = CGPointZero;
@@ -776,6 +923,8 @@ int main(void) {
         CHECK(gErrors == 1 && gFrames == 0 && w.raises == 0 && w.captures == 0 && CGRectEqualToRect(w.now, kOriginal), "identity changed: begin fails, nothing touched");
         TestScroll();
         TestFlow();
+        TestSwitch();
+        TestFirst();
         TestLatest();
         printf("%d checks, %d failed\n", gCount, gFail);
     }
