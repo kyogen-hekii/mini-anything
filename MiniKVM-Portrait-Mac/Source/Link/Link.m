@@ -4,6 +4,7 @@
 // Main thread only. After start, actions flow once setRole: is given 1..3.
 // A verified text transfer arrives as one action, "text:" + the text, with x = y = 0.
 // A pad key arrives as "padKey" with the key number in x and the fixed 1446 in y.
+// A C packet with 4 + role in place of the role is a horizontal flow, "hflow0".."hflow15".
 // One to three quick pad keys may share a C packet. They arrive as one "padBurst", x = a<<8 | b<<4 | c, y = 1446.
 #import "LinkInternal.h"
 #import "../Compose/Text.h"
@@ -20,15 +21,17 @@ static const OSType kSignature = 'MKLK';
 static const NSTimeInterval kMaxElapsed = 1.7 + 1e-6; // exactly 1700 ms still counts
 static const NSTimeInterval kMaxFlowElapsed = 0.35 + 1e-6;
 enum { kNibbles = 8, kFlowNibbles = 4, kGrid = 16, kMaxX = 1439, kMaxY = 1975, kMaxField = 4095 };
-enum { kOpSwitch = 6, kOpStop = 9, kOpTextBegin = 10, kOpTextFinish = 12, kOpPad = 13, kOpFlow = 16, kOpBurst = 32 };
-enum { kMaxPad = 11, kPadGuard = 0x5A6 }; // the fixed y also catches what the check misses: yLo and the check swapped
+enum { kOpSwitch = 6, kOpStop = 9, kOpTextBegin = 10, kOpTextFinish = 12, kOpPad = 13, kOpFlow = 16, kOpBurst = 32, kOpSideFlow = 48 };
+enum { kMaxPad = 16, kPadGuard = 0x5A6 }; // the fixed y also catches what the check misses: yLo and the check swapped
 enum { kBurstFlag = 8, kMaxBurst = 6 };   // added to role and to b on the wire. Only arrows, Backspace and ForwardDelete
+enum { kSideFlag = 4 };                   // added to role on the wire: the flow scrolls sideways
 
 NSString *MKLinkActionName(int op) {
     static NSString *const names[] = {
         @"tap", @"right", @"up", @"down", @"fastUp", @"fastDown", @"rex", @"web", @"claude", @"stop"
     };
     if (op >= kOpFlow && op < kOpFlow + 16) return [NSString stringWithFormat:@"flow%d", op - kOpFlow];
+    if (op >= kOpSideFlow && op < kOpSideFlow + 16) return [NSString stringWithFormat:@"hflow%d", op - kOpSideFlow];
     if (op == kOpPad) return @"padKey";
     if (op == kOpBurst) return @"padBurst";
     return op >= 0 && op <= kOpStop ? names[op] : nil;
@@ -76,6 +79,11 @@ static NSString *ShortPacket(const int *n) {
 NSString *MKLinkEncodeFlow(int role, double u, double v, int step) {
     if (role < 1 || role > 3 || step < 0 || step > 15) return nil;
     return ShortPacket((int[]){ role, GridCell(u, kMaxX + 1), GridCell(v, kMaxY + 1), step });
+}
+
+NSString *MKLinkEncodeSideFlow(int role, double u, double v, int step) {
+    if (role < 1 || role > 3 || step < 0 || step > 15) return nil;
+    return ShortPacket((int[]){ kSideFlag + role, GridCell(u, kMaxX + 1), GridCell(v, kMaxY + 1), step });
 }
 
 // b and c may be 0 = no key, but only at the end: no key follows a missing one.
@@ -139,7 +147,8 @@ NSString *MKLinkEncodeBurst(int role, int a, int b, int c) {
         if (!ValidBurst(role, a, b, c)) return NO;
         p = (MKLinkPacket){ kOpBurst, role, a << 8 | b << 4 | c, kPadGuard, _start };
     } else if (_prefix == MKLinkFlowPrefix) {
-        p =(MKLinkPacket){ kOpFlow + d[3], d[0], CellCenter(d[1], kMaxX + 1), CellCenter(d[2], kMaxY + 1), _start };
+        BOOL side = d[0] > kSideFlag;
+        p =(MKLinkPacket){ (side ? kOpSideFlow : kOpFlow) + d[3], d[0] - (side ? kSideFlag : 0), CellCenter(d[1], kMaxX + 1), CellCenter(d[2], kMaxY + 1), _start };
         if (p.role < 1 || p.role > 3) return NO;
     } else {
         p = (MKLinkPacket){ d[0], d[1], d[2] << 8 | d[3] << 4 | d[4], d[5] << 8 | d[6] << 4 | d[7], _start };

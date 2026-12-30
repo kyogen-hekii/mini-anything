@@ -123,7 +123,7 @@ static void geometry(NSString *dir) {
     VPCompose(s, z, 0, 0, 7, YES, 0); // 帯なしなら対応表示も出さない
     size_t bad = 0; for (int v = 0; v < VPH; v++) for (int u = 0; u < VPW; u++) bad += z[(size_t)u * VOW + 2267 - v] != (s[(size_t)v * VPW + u] | 0xFF000000);
     OK(bad == 0);
-    const uint32_t V[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFFFFFF}; // 0.4.4 の目印
+    const uint32_t V[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFFFF00}; // 0.4.5 の目印
     bad = 0; for (int y = 0; y < VOH; y++) for (int x = 0; x < VOW; x++) { // 余白は目印以外すべて同じ暗色。帯なしの時、右にあるのは版の目印と、まだ黒い Haas の応答だけ
         if (x >= 292 && x < 2268) continue;
         uint32_t e = x >= 96 && x < 160 && y >= 512 && y < 896 ? L[(y - 512) / 48] : x >= 2352 && x < 2416 && y >= 1056 && y < 1200 ? V[(y - 1056) / 48] : x >= 2352 && x < 2416 && y >= 1248 && y < 1344 ? 0xFF101010 : 0xFF0B0D10; bad += z[(size_t)y * VOW + x] != e; }
@@ -215,9 +215,10 @@ static void flow(void) {
     gHasFlow = YES; [c.session heartbeat]; Spin(0.1); OK(E(2) == 0xFFFF00FF); gFlow = YES; [c.session heartbeat]; Wait(2, ^BOOL { return E(2) == 0xFF00FFFF; }); OK(E(2) == 0xFF00FFFF && E(1) == 0xFFFFFFFF);
     [gLog removeAllObjects]; NSMutableArray *want = [NSMutableArray new];
     for (int i = 0; i < 16; i++) { NSString *a = [NSString stringWithFormat:@"flow%d", i]; int x = i * 90 + 45, y = (int)((i + 0.5) * 123.5); gKeys(a, x, y); [want addObject:[NSString stringWithFormat:@"%@ %d,%d", a, x, y]]; }
+    for (int i = 0; i < 16; i++) { NSString *a = [NSString stringWithFormat:@"hflow%d", i]; int x = i * 90 + 45, y = (int)((i + 0.5) * 123.5); gKeys(a, x, y); [want addObject:[NSString stringWithFormat:@"%@ %d,%d", a, x, y]]; } // 横のスクロール
     OK([gLog isEqual:want]); [gLog removeAllObjects];
-    for (NSString *a in @[@"flow", @"flow16", @"flow-1", @"flow00", @"flow01", @"flow015", @"flow1 ", @" flow1", @"flow1\n", @"flow1.0", @"flow+1", @"Flow1", @"FLOW1", @"flowA", @"flow１", @"flow1flow1", @"up0", @"tap1", @""]) gKeys(a, 45, 61);
-    gKeys(@"flow3", 1440, 0); gKeys(@"flow3", 0, 1976); gKeys(@"flow3", -1, 0); gKeys(@"flow3", 0, -1); OK(!gLog.count);
+    for (NSString *a in @[@"flow", @"flow16", @"flow-1", @"flow00", @"flow01", @"flow015", @"flow1 ", @" flow1", @"flow1\n", @"flow1.0", @"flow+1", @"Flow1", @"FLOW1", @"flowA", @"flow１", @"flow1flow1", @"up0", @"tap1", @"", @"hflow", @"hflow16", @"hflow01", @"Hflow1", @"hFlow1", @"hflow1 ", @"xflow1", @"vflow1"]) gKeys(a, 45, 61);
+    gKeys(@"flow3", 1440, 0); gKeys(@"flow3", 0, 1976); gKeys(@"flow3", -1, 0); gKeys(@"flow3", 0, -1); gKeys(@"hflow3", 1440, 0); gKeys(@"hflow3", 0, -1); OK(!gLog.count);
     for (NSString *a in @[@"tap", @"right", @"up", @"down", @"fastUp", @"fastDown"]) { gKeys(a, 1, 2); OK([gLog.lastObject isEqual:[a stringByAppendingString:@" 1,2"]]); } // 従来の操作も残る
     gInputOK = NO; gKeys(@"flow3", 45, 61); OK([c.session.message containsString:@"操作できない"]); gInputOK = YES;
     c.controlBox.state = NSControlStateValueOff; [c toggleControl:nil]; Wait(2, ^BOOL { return E(0) == 0xFF0B0D10; }); for (int i = 0; i < 4; i++) OK(E(i) == 0xFF0B0D10); // 操作を止めれば対応表示も消える
@@ -326,7 +327,7 @@ static void status(NSString *dir) { // 左余白と操作パネルの受信状�
     c = Ready(); [c preview:nil]; OK(!c.statusLabel && c.receiver.hidden); [c stop:nil];
 }
 // 版の目印: 3 枚のすべての画素と周囲、向き、画面に出した時の重なりを、合成の定数を使わずに確かめる
-static const uint32_t kMarkWant[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFFFFFF}; // 0.4.4。3枚目は 0.4.3 が赤 (0xFFFF0000)、0.4.2 が青 (0xFF0000FF)、0.4.1 が緑 (0xFF00FF00)
+static const uint32_t kMarkWant[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFFFF00}; // 0.4.5。3枚目は 0.4.4 が白 (0xFFFFFFFF)、0.4.3 が赤 (0xFFFF0000)、0.4.2 が青 (0xFF0000FF)、0.4.1 が緑 (0xFF00FF00)
 static BOOL MarkedAs(CGImageRef i, uint32_t flip, uint32_t result, uint32_t input) { // 版の目印と、その下の Haas の応答 (反転 / 結果)、音声入力の使用状況
     if (!i || CGImageGetWidth(i) != 2560 || CGImageGetHeight(i) != 1440) return NO;
     CFDataRef d = CGDataProviderCopyData(CGImageGetDataProvider(i)); const uint32_t *p = (const uint32_t *)CFDataGetBytePtr(d); size_t rb = CGImageGetBytesPerRow(i) / 4, bad = 0;
@@ -373,9 +374,10 @@ static void haas(NSString *dir) { // iPadのキーの受け渡しと、Haas の�
     // 名前と番号はそのまま、1操作で1回だけ渡す
     [gLog removeAllObjects]; NSMutableArray *want = [NSMutableArray new];
     for (int x = 1; x <= 9; x++) { gKeys(@"padKey", x, 1446); [want addObject:[NSString stringWithFormat:@"padKey %d,1446", x]]; }
-    Spin(0.05); [c.session heartbeat]; [c.session second:CACurrentMediaTime()]; OK([gLog isEqual:want]); gReply(1); OK(same() && [c.session.message containsString:@"iPadから操作できます"]); // 1〜9 には応答が無い
+    for (int x = 12; x <= 16; x++) { gKeys(@"padKey", x, 1446); [want addObject:[NSString stringWithFormat:@"padKey %d,1446", x]]; } // ⌘C ⌘V ⌘X ⌘A ⌘Z
+    Spin(0.05); [c.session heartbeat]; [c.session second:CACurrentMediaTime()]; OK([gLog isEqual:want]); gReply(1); OK(same() && [c.session.message containsString:@"iPadから操作できます"]); // 1〜9 と 12〜16 には応答が無い
     [gLog removeAllObjects];
-    for (NSNumber *x in @[@-1, @0, @12, @17, @257, @1439, @1440]) gKeys(@"padKey", x.intValue, 1446);
+    for (NSNumber *x in @[@-1, @0, @17, @18, @257, @1439, @1440]) gKeys(@"padKey", x.intValue, 1446);
     for (NSNumber *y in @[@-1, @0, @990, @1445, @1447, @1975, @1976, @3494]) { gKeys(@"padKey", 5, y.intValue); gKeys(@"padKey", 10, y.intValue); }
     for (NSString *a in @[@"padkey", @"PadKey", @"padKey ", @" padKey", @"padKey5", @"padKey\n", @"pad", @"key", @"Backspace"]) gKeys(a, 5, 1446);
     OK(!gLog.count && same()); gKeys(@"tap", 5, 1446); OK([Log() isEqual:@"tap 5,1446"]); // 同じ座標でも、普通の操作は位置のまま
@@ -483,16 +485,16 @@ static double Widest(NSTextField *l) { // 折り返さない時の最も長い�
 }
 static void version(NSString *dir) { // 版の表示、残り時間、4時間の案内
     NSString *src = [@__FILE__ stringByDeletingLastPathComponent]; NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:[src stringByAppendingPathComponent:@"Info.plist"]];
-    OK([kVersion isEqual:@"0.4.4"] && [p[@"CFBundleShortVersionString"] isEqual:kVersion] && [p[@"CFBundleVersion"] isEqual:@"9"] && [p[@"CFBundleIdentifier"] isEqual:@"local.minikvm.portrait"]);
+    OK([kVersion isEqual:@"0.4.5"] && [p[@"CFBundleShortVersionString"] isEqual:kVersion] && [p[@"CFBundleVersion"] isEqual:@"10"] && [p[@"CFBundleIdentifier"] isEqual:@"local.minikvm.portrait"]);
     const double t[9] = {14400, 14399.2, 14399, 3600, 3599.5, 3599, 59, 0, -5}; NSArray *w = @[@"4:00:00", @"4:00:00", @"3:59:59", @"1:00:00", @"1:00:00", @"0:59:59", @"0:00:59", @"0:00:00", @"0:00:00"];
     for (int i = 0; i < 9; i++) OK([MKClock(t[i]) isEqual:w[i]]);
     OK([MKSpan(14400) isEqual:@"4時間"] && [MKSpan(1800) isEqual:@"30分"] && [MKSpan(5400) isEqual:@"90分"]);
-    MKController *c = Ready(); OK(c.session.limit == 14400 && [c.panel.title isEqual:@"MiniKVM Portrait v0.4.4"]);
+    MKController *c = Ready(); OK(c.session.limit == 14400 && [c.panel.title isEqual:@"MiniKVM Portrait v0.4.5"]);
     BOOL told = NO; for (NSView *v in c.panel.contentView.subviews) if ([v isKindOfClass:NSTextField.class]) { NSString *s = ((NSTextField *)v).stringValue; told |= [s containsString:@"4時間で自動停止します"]; OK(![s containsString:@"30分"]); } OK(told);
     // 題名は、閉じるなどのボタンを除いた幅に収まる
     double tw = [c.panel.title sizeWithAttributes:@{NSFontAttributeName: [NSFont titleBarFontOfSize:0]}].width; OK(tw < kPanelW - 2 * NSMaxX([c.panel standardWindowButton:NSWindowZoomButton].frame));
     NSString *(^texts)(void) = ^{ NSMutableArray *a = [NSMutableArray new]; for (NSView *v in c.panel.contentView.subviews) if ([v isKindOfClass:NSTextField.class]) [a addObject:((NSTextField *)v).stringValue]; return [a componentsJoinedByString:@"\n"]; };
-    NSTextField *l; BOOL (^room)(void) = ^BOOL { [c refresh]; NSTextField *x = c.leftLabel; return Fits(x) && Widest(x) <= NSWidth(x.frame) - 4 && [x.stringValue hasPrefix:@"MiniKVM Portrait v0.4.4\n"]; };
+    NSTextField *l; BOOL (^room)(void) = ^BOOL { [c refresh]; NSTextField *x = c.leftLabel; return Fits(x) && Widest(x) <= NSWidth(x.frame) - 4 && [x.stringValue hasPrefix:@"MiniKVM Portrait v0.4.5\n"]; };
     [c go:nil]; l = c.leftLabel; OK(room() && [l.stringValue containsString:@"\n残り 4:00:00\n"] && [l.stringValue hasSuffix:@"操作の準備中"]);
     for (int r = 1; r <= 3; r++) { // どの役割・状態でも余白の枠と操作パネルに収まる
         if (r > 1) { gKeys(r == 2 ? @"web" : @"claude", 0, 0); Wait(1, ^BOOL { return c.session.role == r; }); OK(room()); Wait(2, ^BOOL { return Px(Shown(c), 2360, 520) == 0xFF0B0D10; }); } // 前の役割の帯が消えてから確かめ直す

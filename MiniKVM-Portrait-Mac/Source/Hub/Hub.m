@@ -111,10 +111,11 @@ static double MKGlide(double t) {
 }
 
 // Portrait pixels for exactly "flow0"..."flow15", 0 for anything else. Negative shows later text, as "down" does.
-static int MKFlow(NSString *action) {
+// With side, the same for "hflow0".."hflow15": negative shows what is further right.
+static int MKFlow(NSString *action, BOOL side) {
     static const int size[8] = { 12, 24, 48, 80, 128, 192, 288, 432 };
     for (int i = 0; i < 16; i++)
-        if ([action isEqualToString:[NSString stringWithFormat:@"flow%d", i]]) return i < 8 ? -size[i] : size[i & 7];
+        if ([action isEqualToString:[NSString stringWithFormat:side ? @"hflow%d" : @"flow%d", i]]) return i < 8 ? -size[i] : size[i & 7];
     return 0;
 }
 
@@ -217,13 +218,20 @@ static const double kMKHaasStale = 1.5; // but never this late, whatever held it
 static const double kMKHaasLook = 0.3; // no further optional question to the target app after this long
 static const double kMKHaasGap = 0.8; // a second toggle this soon is a double tap: it would undo the first
 static const double kMKHaasBusy = 3; // a CLI that hangs blocks further requests only this long
-enum { kMKPadKeys = 8, kMKPadToggle = 10, kMKPadCancel = 11 };
+enum { kMKPadKeys = 8, kMKPadToggle = 10, kMKPadCancel = 11, kMKPadChord = 12, kMKPadLast = 16 };
 static NSString *const kMKHaasID = @"dev.foxn2000.haas-dictation";
 
-// Virtual key code of pad keys 1 to 9 and the flags a keyboard itself sends with them. Never a chord modifier.
+// Virtual key code of pad keys 1 to 9 and 12 to 16 and the flags a keyboard itself sends with them. Only 12 to 16 carry
+// a modifier: command, for copy, paste, cut, select all and undo.
 static BOOL MKPadKey(int x, CGKeyCode *code, CGEventFlags *flags) {
     static const CGKeyCode codes[9] = { kVK_LeftArrow, kVK_DownArrow, kVK_UpArrow, kVK_RightArrow, kVK_Delete,
                                         kVK_ForwardDelete, kVK_Return, kVK_Escape, kVK_Tab };
+    static const CGKeyCode chords[5] = { kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_A, kVK_ANSI_Z };
+    if (x >= kMKPadChord && x <= kMKPadLast) {
+        *code = chords[x - kMKPadChord];
+        *flags = kCGEventFlagMaskCommand;
+        return YES;
+    }
     if (x < 1 || x > 9) return NO;
     *code = codes[x - 1];
     *flags = x <= 4 ? kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn : x == 6 ? kCGEventFlagMaskSecondaryFn : (CGEventFlags)0;
@@ -810,6 +818,7 @@ typedef NS_ENUM(int, MKState) { MKIdle, MKPlacing, MKOpening, MKLive, MKDone };
     int _sent;
     BOOL _open; // "began" was posted and "ended" was not
     BOOL _flow; // the motion comes from flow packets
+    BOOL _side; // the motion is horizontal, from hflow packets
     CGPoint _scrollPoint;
     // held button
     BOOL _held, _right;
@@ -1104,13 +1113,13 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 - (BOOL)input:(NSString *)action x:(int)x y:(int)y {
     if (!NSThread.isMainThread || ![action isKindOfClass:NSString.class]) return NO;
     NSNumber *step = @{@"up": @160, @"down": @-160, @"fastUp": @590, @"fastDown": @-590}[action];
-    int flow = MKFlow(action);
+    int side = MKFlow(action, YES), flow = side ?: MKFlow(action, NO);
     BOOL scrolls = step || flow;
     BOOL pad = [action isEqualToString:@"padKey"], haas = pad && (x == kMKPadToggle || x == kMKPadCancel);
     if (haas) _lastHaasRefusal = 3;
     if (_state != MKLive) { if (scrolls) self.scrollStatus = @"拒否：接続中ではありません"; return NO; }
     if (haas && y == kMKPadMark) return !(_lastHaasRefusal = [self ask:x]);
-    if (pad) return [self pad:y == kMKPadMark && x >= 1 && x < kMKPadToggle ? @[@(x)] : nil];
+    if (pad) return [self pad:y == kMKPadMark && x >= 1 && x <= kMKPadLast && !haas ? @[@(x)] : nil];
     if ([action isEqualToString:@"padBurst"]) return [self pad:y == kMKPadMark ? MKBurst(x) : nil];
     _padMark = nil; // a click or text may change what the target shows
     BOOL typing = _typing != nil;
@@ -1131,8 +1140,8 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
         return NO;
     }
     if (click) { [self stopScroll:other]; return [self press:p right:right]; }
-    if (!flow) return [self scroll:step.doubleValue at:p flow:NO];
-    return [self scroll:flow * _placed.size.height / MKPlace(_placed.size).size.height at:p flow:YES]; // window points
+    if (!flow) return [self scroll:step.doubleValue at:p flow:NO side:NO];
+    return [self scroll:flow * _placed.size.height / MKPlace(_placed.size).size.height at:p flow:YES side:side != 0]; // window points
 }
 
 // YES means accepted: sent once when the modifiers are up, or dropped. Never raises the target.
@@ -1141,7 +1150,7 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     if (!pieces || _held || ![self steady] || [_world focus] != 1) return NO;
     NSCharacterSet *ascii = [NSCharacterSet characterSetWithRange:NSMakeRange(0x20, 0x5F)];
     if ([text rangeOfCharacterFromSet:ascii].length && [_world converts]) return NO;
-    if (!(_editor = [_world editor])) return NO;
+    if (!(_editor = [self typeTarget])) return NO;
     _pieces = pieces;
     _typeUntil = MKNow() + 0.5;
     _typing = [self every:0.02 run:^(MKHub *me) { [me typeTick]; }];
@@ -1150,7 +1159,14 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 
 - (BOOL)typeSafe {
     // The target may answer late and the Mac may be locked by then, so the lock is looked at after it and the clock last.
-    return [_world focus] == 1 && [[_world editor] isEqual:_editor] && [self steady] && [_world frontmost] && MKNow() <= _typeUntil;
+    return [_world focus] == 1 && [[self typeTarget] isEqual:_editor] && [self steady] && [_world frontmost] && MKNow() <= _typeUntil;
+}
+
+// The focused text field when the app reports one. Chrome, Electron apps and Rex report no focused element to a plain
+// AX client, so then the same check as for pad keys: a plain key reaches the target and nothing is protected.
+- (id)typeTarget {
+    id e = [_world editor];
+    return e ?: [_world keyable] ? [_world keyMark] : nil;
 }
 
 - (void)typeTick {
@@ -1373,10 +1389,10 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     [self button:NO];
 }
 
-- (BOOL)scroll:(double)delta at:(CGPoint)p flow:(BOOL)flow {
+- (BOOL)scroll:(double)delta at:(CGPoint)p flow:(BOOL)flow side:(BOOL)side {
     // The rest includes the part of a point that rounding left over, so a long train adds up.
     // Fingers stay pinned to where they began, so another point is a new gesture and takes nothing over.
-    BOOL same = flow == _flow && CGPointEqualToPoint(p, _scrollPoint);
+    BOOL same = flow == _flow && side == _side && CGPointEqualToPoint(p, _scrollPoint);
     double rest = _scroll && same ? _total - _sent : 0, now = MKNow();
     if (_total * delta < 0) rest = 0; // reversing drops the old motion
     // A flow still moving the same way goes on from its last tick, or the next tick would only move for the time since this
@@ -1391,6 +1407,7 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     _began = fmax(_ticked, now - kMKFrame);
     _duration = flow ? kMKFlowTime : fabs(delta) > 200 ? 0.30 : 0.18;
     _flow = flow;
+    _side = side;
     _scrollPoint = p;
     if (!_scroll) _scroll = [self every:kMKFrame run:^(MKHub *me) { [me scrollTick]; }];
     if (first) {
@@ -1426,11 +1443,12 @@ static double MKNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 }
 
 - (BOOL)postScroll:(int)d phase:(CGScrollPhase)phase {
-    CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, d);
+    CGEventRef e = _side ? CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, 0, d)
+                         : CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, d);
     if (!e) return NO;
     CGEventSetIntegerValueField(e, kCGScrollWheelEventIsContinuous, 1);
-    CGEventSetIntegerValueField(e, kCGScrollWheelEventPointDeltaAxis1, d);
-    CGEventSetDoubleValueField(e, kCGScrollWheelEventFixedPtDeltaAxis1, d / 10.0); // lines, 10 pixels each
+    CGEventSetIntegerValueField(e, _side ? kCGScrollWheelEventPointDeltaAxis2 : kCGScrollWheelEventPointDeltaAxis1, d);
+    CGEventSetDoubleValueField(e, _side ? kCGScrollWheelEventFixedPtDeltaAxis2 : kCGScrollWheelEventFixedPtDeltaAxis1, d / 10.0); // lines, 10 pixels each
     CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, phase);
     CGEventSetIntegerValueField(e, kCGEventTargetUnixProcessID, _world.pid);
     MKAim(e, _scrollPoint, _world.wid);
