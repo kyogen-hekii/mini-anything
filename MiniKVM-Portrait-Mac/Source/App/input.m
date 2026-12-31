@@ -54,7 +54,7 @@ static NSData *Bytes(CGImageRef i) { return CFBridgingRelease(CGDataProviderCopy
 // 右余白の下側 (y992以降) の全画素。版の目印、Haas の応答2枚 (h0, h1)、使用状況の1枚、それ以外は暗色
 static BOOL Margin(uint32_t input, uint32_t h0, uint32_t h1) {
     if (!gShown || CGImageGetWidth(gShown) != 2560 || CGImageGetHeight(gShown) != 1440) return NO;
-    const uint32_t b[7] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFFFF00, kNone, h0, h1, input}; // y1056 から48ずつ
+    const uint32_t b[7] = {0xFF00FFFF, 0xFFFFFF00, 0xFF00FFFF, kNone, h0, h1, input}; // y1056 から48ずつ
     NSData *d = Bytes(gShown); const uint32_t *p = d.bytes; size_t rb = CGImageGetBytesPerRow(gShown) / 4, bad = 0;
     for (int y = 992; y < 1440; y++) for (int x = 2268; x < 2560; x++) bad += p[y * rb + x] != (x >= 2352 && x < 2416 && y >= 1056 && y < 1392 ? b[(y - 1056) / 48] : kNone);
     return !bad;

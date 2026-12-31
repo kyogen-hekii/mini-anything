@@ -1,0 +1,50 @@
+---
+triple:          'arm64-apple-darwin'
+binary-path:     'build/text-test'
+relocations:
+  - { offset: 0x27, size: 0x8, addend: 0x0, symName: '-[MKText reset]', symObjAddr: 0x0, symBinAddr: 0x100000E68, symSize: 0x308 }
+  - { offset: 0x13D, size: 0x8, addend: 0x0, symName: '-[MKText reset]', symObjAddr: 0x0, symBinAddr: 0x100000E68, symSize: 0x308 }
+  - { offset: 0x1B7, size: 0x8, addend: 0x0, symName: '-[MKText take:x:y:role:time:]', symObjAddr: 0x308, symBinAddr: 0x100001170, symSize: 0x16DC }
+  - { offset: 0x35E, size: 0x8, addend: 0x0, symName: _ValidScalar, symObjAddr: 0x19E4, symBinAddr: 0x10000284C, symSize: 0x104 }
+  - { offset: 0x41C, size: 0x8, addend: 0x0, symName: _main, symObjAddr: 0x0, symBinAddr: 0x100002968, symSize: 0x6F0C }
+  - { offset: 0x431, size: 0x8, addend: 0x0, symName: _.str, symObjAddr: 0x9EA0, symBinAddr: 0x10000BB20, symSize: 0x0 }
+  - { offset: 0x45C, size: 0x8, addend: 0x0, symName: _.str.1, symObjAddr: 0x9EE0, symBinAddr: 0x10000BB60, symSize: 0x0 }
+  - { offset: 0x479, size: 0x8, addend: 0x0, symName: _.str.5, symObjAddr: 0x9F00, symBinAddr: 0x10000BB80, symSize: 0x0 }
+  - { offset: 0x496, size: 0x8, addend: 0x0, symName: _.str.9, symObjAddr: 0x9F40, symBinAddr: 0x10000BBC0, symSize: 0x0 }
+  - { offset: 0x4B3, size: 0x8, addend: 0x0, symName: _.str.10, symObjAddr: 0x9F80, symBinAddr: 0x10000BC00, symSize: 0x0 }
+  - { offset: 0x4D0, size: 0x8, addend: 0x0, symName: _.str.11, symObjAddr: 0x9FE0, symBinAddr: 0x10000BC60, symSize: 0x0 }
+  - { offset: 0x4E1, size: 0x8, addend: 0x0, symName: _.str.14, symObjAddr: 0xA020, symBinAddr: 0x10000BCA0, symSize: 0x0 }
+  - { offset: 0x4FE, size: 0x8, addend: 0x0, symName: _.str.15, symObjAddr: 0xA060, symBinAddr: 0x10000BCE0, symSize: 0x0 }
+  - { offset: 0x51B, size: 0x8, addend: 0x0, symName: _.str.16, symObjAddr: 0xA0E0, symBinAddr: 0x10000BD60, symSize: 0x0 }
+  - { offset: 0x52C, size: 0x8, addend: 0x0, symName: _.str.17, symObjAddr: 0xA120, symBinAddr: 0x10000BDA0, symSize: 0x0 }
+  - { offset: 0x53D, size: 0x8, addend: 0x0, symName: _.str.18, symObjAddr: 0xA160, symBinAddr: 0x10000BDE0, symSize: 0x0 }
+  - { offset: 0x55A, size: 0x8, addend: 0x0, symName: _.str.19, symObjAddr: 0xA1A0, symBinAddr: 0x10000BE20, symSize: 0x0 }
+  - { offset: 0x577, size: 0x8, addend: 0x0, symName: _.str.20, symObjAddr: 0xA1E0, symBinAddr: 0x10000BE60, symSize: 0x0 }
+  - { offset: 0x588, size: 0x8, addend: 0x0, symName: _.str.21, symObjAddr: 0xA220, symBinAddr: 0x10000BEA0, symSize: 0x0 }
+  - { offset: 0x599, size: 0x8, addend: 0x0, symName: _.str.22, symObjAddr: 0xA260, symBinAddr: 0x10000BEE0, symSize: 0x0 }
+  - { offset: 0x5AA, size: 0x8, addend: 0x0, symName: _.str.23, symObjAddr: 0xA2A0, symBinAddr: 0x10000BF20, symSize: 0x0 }
+  - { offset: 0x5BB, size: 0x8, addend: 0x0, symName: _.str.24, symObjAddr: 0xA2E0, symBinAddr: 0x10000BF60, symSize: 0x0 }
+  - { offset: 0x5D8, size: 0x8, addend: 0x0, symName: _.str.25, symObjAddr: 0xA320, symBinAddr: 0x10000BFA0, symSize: 0x0 }
+  - { offset: 0x5F5, size: 0x8, addend: 0x0, symName: _.str.26, symObjAddr: 0xA360, symBinAddr: 0x10000BFE0, symSize: 0x0 }
+  - { offset: 0x612, size: 0x8, addend: 0x0, symName: _.str.27, symObjAddr: 0xA3C0, symBinAddr: 0x10000C040, symSize: 0x0 }
+  - { offset: 0x623, size: 0x8, addend: 0x0, symName: _.str.28, symObjAddr: 0xA400, symBinAddr: 0x10000C080, symSize: 0x0 }
+  - { offset: 0x640, size: 0x8, addend: 0x0, symName: _.str.29, symObjAddr: 0xA460, symBinAddr: 0x10000C0E0, symSize: 0x0 }
+  - { offset: 0x65D, size: 0x8, addend: 0x0, symName: _.str.30, symObjAddr: 0xA4C0, symBinAddr: 0x10000C140, symSize: 0x0 }
+  - { offset: 0x66E, size: 0x8, addend: 0x0, symName: _.str.31, symObjAddr: 0xA500, symBinAddr: 0x10000C180, symSize: 0x0 }
+  - { offset: 0x68B, size: 0x8, addend: 0x0, symName: _.str.32, symObjAddr: 0xA560, symBinAddr: 0x10000C1E0, symSize: 0x0 }
+  - { offset: 0x6A8, size: 0x8, addend: 0x0, symName: _.str.33, symObjAddr: 0xA5A0, symBinAddr: 0x10000C220, symSize: 0x0 }
+  - { offset: 0x6C5, size: 0x8, addend: 0x0, symName: _.str.34, symObjAddr: 0xA600, symBinAddr: 0x10000C280, symSize: 0x0 }
+  - { offset: 0x6E2, size: 0x8, addend: 0x0, symName: _.str.35, symObjAddr: 0xA660, symBinAddr: 0x10000C2E0, symSize: 0x0 }
+  - { offset: 0x6FF, size: 0x8, addend: 0x0, symName: _.str.36, symObjAddr: 0xA6C0, symBinAddr: 0x10000C340, symSize: 0x0 }
+  - { offset: 0x710, size: 0x8, addend: 0x0, symName: _.str.37, symObjAddr: 0xA720, symBinAddr: 0x10000C3A0, symSize: 0x0 }
+  - { offset: 0x721, size: 0x8, addend: 0x0, symName: _.str.38, symObjAddr: 0xA760, symBinAddr: 0x10000C3E0, symSize: 0x0 }
+  - { offset: 0x76A, size: 0x8, addend: 0x0, symName: _.str.40, symObjAddr: 0xA780, symBinAddr: 0x10000C400, symSize: 0x0 }
+  - { offset: 0x787, size: 0x8, addend: 0x0, symName: _.str.41, symObjAddr: 0xA7E0, symBinAddr: 0x10000C460, symSize: 0x0 }
+  - { offset: 0x7A8, size: 0x8, addend: 0x0, symName: _gChecks, symObjAddr: 0xF320, symBinAddr: 0x1000167A0, symSize: 0x0 }
+  - { offset: 0x7C0, size: 0x8, addend: 0x0, symName: _.str.42, symObjAddr: 0xA840, symBinAddr: 0x10000C4C0, symSize: 0x0 }
+  - { offset: 0x853, size: 0x8, addend: 0x0, symName: _main, symObjAddr: 0x0, symBinAddr: 0x100002968, symSize: 0x6F0C }
+  - { offset: 0xCF3, size: 0x8, addend: 0x0, symName: _Run, symObjAddr: 0x6F0C, symBinAddr: 0x100009874, symSize: 0x43C }
+  - { offset: 0xD88, size: 0x8, addend: 0x0, symName: _Take, symObjAddr: 0x7348, symBinAddr: 0x100009CB0, symSize: 0x214 }
+  - { offset: 0xDE2, size: 0x8, addend: 0x0, symName: _Encode, symObjAddr: 0x755C, symBinAddr: 0x100009EC4, symSize: 0x76C }
+  - { offset: 0xE55, size: 0x8, addend: 0x0, symName: _P, symObjAddr: 0x7CC8, symBinAddr: 0x10000A630, symSize: 0xC0 }
+...

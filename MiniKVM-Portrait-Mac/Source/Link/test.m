@@ -235,7 +235,7 @@ static void TestEveryChange(void) {
 // Pad keys: opcode 13, x = 1..16, y = 1446.
 static void TestPadKeys(NSString *path) {
     NSDictionary *v = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] options:0 error:nil];
-    CHECK([v[@"padKey"] count] == 21);
+    CHECK([v[@"padKey"] count] == 23);
     NSString *got;
     MKLink *link = NewLink();
     [link start:Record];
@@ -284,13 +284,13 @@ static void TestPadKeys(NSString *path) {
         if (role > 3 && i % 7) continue; // the role alone refuses these
         int keys[10] = { MKLinkPrefix, 13, role, x >> 8, x >> 4 & 15, x & 15, y >> 8, y >> 4 & 15, y & 15 };
         keys[9] = ReferenceCheck(keys + 1);
-        BOOL want = role >= 1 && role <= 3 && x >= 1 && x <= 16 && y == 1446;
+        BOOL want = role >= 1 && role <= 3 && x >= 1 && x <= 18 && y == 1446;
         MKLinkPacket p = { -1, -1, -1, -1, 0 };
         CHECK(Feed(parser, keys, &p) == want && (MKLinkEncode(13, role, x, y) != nil) == want, @"role %d %d %d", role, x, y);
         CHECK(want ? p.op == 13 && p.role == role && p.x == x && p.y == y : p.op == -1, @"role %d %d %d", role, x, y);
         legal += want && i < 4096;
     }
-    CHECK(legal == 48, @"%d", legal);
+    CHECK(legal == 54, @"%d", legal);
     CHECK([MKLinkActionName(13) isEqual:@"padKey"] && !MKLinkActionName(10) && !MKLinkActionName(12) && !MKLinkActionName(14) && !MKLinkActionName(15));
     CHECK(!MKLinkEncode(13, 1, -1, 1446) && !MKLinkEncode(13, 1, 4096 + 5, 1446) && !MKLinkEncode(13, 1, 5, 4096 + 1446));
 

@@ -22,7 +22,7 @@ static const NSTimeInterval kMaxElapsed = 1.7 + 1e-6; // exactly 1700 ms still c
 static const NSTimeInterval kMaxFlowElapsed = 0.35 + 1e-6;
 enum { kNibbles = 8, kFlowNibbles = 4, kGrid = 16, kMaxX = 1439, kMaxY = 1975, kMaxField = 4095 };
 enum { kOpSwitch = 6, kOpStop = 9, kOpTextBegin = 10, kOpTextFinish = 12, kOpPad = 13, kOpFlow = 16, kOpBurst = 32, kOpSideFlow = 48 };
-enum { kMaxPad = 16, kPadGuard = 0x5A6 }; // the fixed y also catches what the check misses: yLo and the check swapped
+enum { kMaxPad = 18, kPadGuard = 0x5A6 }; // the fixed y also catches what the check misses: yLo and the check swapped
 enum { kBurstFlag = 8, kMaxBurst = 6 };   // added to role and to b on the wire. Only arrows, Backspace and ForwardDelete
 enum { kSideFlag = 4 };                   // added to role on the wire: the flow scrolls sideways
 

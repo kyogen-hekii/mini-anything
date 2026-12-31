@@ -218,18 +218,18 @@ static const double kMKHaasStale = 1.5; // but never this late, whatever held it
 static const double kMKHaasLook = 0.3; // no further optional question to the target app after this long
 static const double kMKHaasGap = 0.8; // a second toggle this soon is a double tap: it would undo the first
 static const double kMKHaasBusy = 3; // a CLI that hangs blocks further requests only this long
-enum { kMKPadKeys = 8, kMKPadToggle = 10, kMKPadCancel = 11, kMKPadChord = 12, kMKPadLast = 16 };
+enum { kMKPadKeys = 8, kMKPadToggle = 10, kMKPadCancel = 11, kMKPadChord = 12, kMKPadZoomIn = 17, kMKPadLast = 18 };
 static NSString *const kMKHaasID = @"dev.foxn2000.haas-dictation";
 
-// Virtual key code of pad keys 1 to 9 and 12 to 16 and the flags a keyboard itself sends with them. Only 12 to 16 carry
-// a modifier: command, for copy, paste, cut, select all and undo.
+// Virtual key code of pad keys 1 to 9 and 12 to 18 and the flags a keyboard itself sends with them. Only 12 to 18 carry
+// a modifier: command, for copy, paste, cut, select all, undo and zoom out, and command + shift for zoom in.
 static BOOL MKPadKey(int x, CGKeyCode *code, CGEventFlags *flags) {
     static const CGKeyCode codes[9] = { kVK_LeftArrow, kVK_DownArrow, kVK_UpArrow, kVK_RightArrow, kVK_Delete,
                                         kVK_ForwardDelete, kVK_Return, kVK_Escape, kVK_Tab };
-    static const CGKeyCode chords[5] = { kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_A, kVK_ANSI_Z };
+    static const CGKeyCode chords[7] = { kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_A, kVK_ANSI_Z, kVK_ANSI_Minus, kVK_ANSI_Minus };
     if (x >= kMKPadChord && x <= kMKPadLast) {
         *code = chords[x - kMKPadChord];
-        *flags = kCGEventFlagMaskCommand;
+        *flags = kCGEventFlagMaskCommand | (x == kMKPadZoomIn ? kCGEventFlagMaskShift : 0);
         return YES;
     }
     if (x < 1 || x > 9) return NO;

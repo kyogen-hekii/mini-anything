@@ -1,4 +1,4 @@
-// MiniKVM Portrait 0.4.5 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
+// MiniKVM Portrait 0.4.6 - 操作パネル、出力の合成、Hub / Link / 仮想画面の寿命管理
 // 起動しただけでは何も取得・移動・登録しない。利用者が窓を選んで開始した間だけ動く。
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -37,8 +37,8 @@
 
 #pragma mark - 幾何と合成 (左上原点・物理ピクセル。Final/Release/main.m と同じ配置)
 enum { VPW = 1440, VPH = 1976, VOW = 2560, VOH = 1440, VOX = 292, VMX = 96, VMY = 512, VMW = 64, VMH = 48, MKSX = 2352, MKCY = 800, MKVY = 1056, MKHY = 1248 };
-static NSString *const kVersion = @"0.4.5"; // Info.plist と同じ値。上げる時は kVersionMark も必ず見直す
-static const uint32_t kVersionMark[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFFFFFF00}; // 0.4.5 だけの版の目印 (上から 水色 / 黄 / 黄。3枚目は 0.4.4 が白、0.4.3 が赤、0.4.2 が青、0.4.1 が緑)
+static NSString *const kVersion = @"0.4.6"; // Info.plist と同じ値。上げる時は kVersionMark も必ず見直す
+static const uint32_t kVersionMark[3] = {0xFF00FFFF, 0xFFFFFF00, 0xFF00FFFF}; // 0.4.6 だけの版の目印 (上から 水色 / 黄 / 水色。3枚目は 0.4.5 が黄、0.4.4 が白、0.4.3 が赤、0.4.2 が青、0.4.1 が緑)
 _Static_assert(MKSX >= VOX + VPH && MKSX + VMW <= VOW && MKVY >= MKCY + 4 * VMH && MKHY >= MKVY + 3 * VMH && MKHY + 2 * VMH <= VOH, "版の目印と Haas の応答は右余白の空きに収める");
 // 結果の値の順。まだ無し 黒 / 渡せた 緑 / 未起動 赤 / その他の拒否 黄 / 起動失敗 紫 / 窓が前面でないか動いた 水色 / 保護入力・ダイアログ・ロック 青 / 処理中 白
 static const uint32_t kHaasColor[8] = {0xFF101010, 0xFF00FF00, 0xFFFF0000, 0xFFFFFF00, 0xFFFF00FF, 0xFF00FFFF, 0xFF0000FF, 0xFFFFFFFF};
@@ -240,8 +240,8 @@ static BOOL MKPointAction(NSString *a) {
     return a && [all containsObject:a];
 }
 // iPadのキー。x = 1 左 2 下 3 上 4 右 5 Backspace 6 ForwardDelete 7 Return 8 Esc 9 Tab 10 Haas切替 11 Haas取消
-// 12 ⌘C 13 ⌘V 14 ⌘X 15 ⌘A 16 ⌘Z。y は位置ではなく、決まった値 (1446) だけ
-enum { MKPadHaas = 10, MKPadHaasCancel = 11, MKPadLast = 16, MKPadY = 0x5A6 };
+// 12 ⌘C 13 ⌘V 14 ⌘X 15 ⌘A 16 ⌘Z 17 ⌘⇧- (拡大) 18 ⌘- (縮小)。y は位置ではなく、決まった値 (1446) だけ
+enum { MKPadHaas = 10, MKPadHaasCancel = 11, MKPadLast = 18, MKPadY = 0x5A6 };
 static BOOL MKPadAction(NSString *a, int x, int y) { return [a isEqual:@"padKey"] && x >= 1 && x <= MKPadLast && y == MKPadY; }
 // 矢印と Backspace / ForwardDelete (padKey の 1〜6) を1〜3打まとめたもの。x = 1打目 << 8 | 2打目 << 4 | 3打目 で、0 は末尾の省略だけ。y は padKey と同じ決まった値。
 // 途中の穴、1〜6 以外、余分なビットは通さない。分けずに1つの操作のまま Hub へ渡す。Haas の操作は決して含まない

@@ -248,12 +248,15 @@ static NSString *Struck(FakeWorld *w) {
     for (NSUInteger i = 0; i < w.events.count; i++) {
         CGEventRef e = (__bridge CGEventRef)w.events[i];
         int64_t code = CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
-        BOOL chord = code == 8 || code == 9 || code == 7 || code == 0 || code == 6; // C V X A Z
+        BOOL chord = code == 8 || code == 9 || code == 7 || code == 0 || code == 6 || code == 27; // C V X A Z minus
         uint64_t want = code >= 123 && code <= 126 ? 0xA00000 : code == 117 ? 0x800000 : chord ? 0x100000 : 0; // keypad + fn, fn, command, none
-        if (CGEventGetType(e) != (i % 2 ? kCGEventKeyUp : kCGEventKeyDown) || (CGEventGetFlags(e) & 0xFFFF0000) != want ||
+        uint64_t flags = CGEventGetFlags(e) & 0xFFFF0000;
+        BOOL shift = code == 27 && flags == 0x120000; // command + shift, only for zoom in
+        if (CGEventGetType(e) != (i % 2 ? kCGEventKeyUp : kCGEventKeyDown) || (flags != want && !shift) ||
             CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat)) return nil;
-        if (i % 2 == 0) [all addObject:@(code).stringValue];
-        else if (![all.lastObject isEqual:@(code).stringValue]) return nil;
+        NSString *name = [NSString stringWithFormat:shift ? @"S%lld" : @"%lld", code];
+        if (i % 2 == 0) [all addObject:name];
+        else if (![all.lastObject isEqual:name]) return nil;
     }
     return [all componentsJoinedByString:@" "];
 }
@@ -300,11 +303,19 @@ static void TestPad(void) {
         ok = ok && [Struck(w) isEqual:@(chords[x - 12]).stringValue];
     }
     CHECK(ok, "pad: Cmd+C, V, X, A, Z, command only, one down and up each, no text field needed");
+    ok = YES;
+    for (int x = 17; x <= 18; x++) {
+        [w.events removeAllObjects];
+        ok = ok && Pad(h, x) && !w.events.count;
+        Spin(0.08);
+        ok = ok && [Struck(w) isEqual:x == 17 ? @"S27" : @"27"];
+    }
+    CHECK(ok, "pad: zoom in Cmd+Shift+minus, zoom out Cmd+minus, one down and up each, no text field needed");
     CHECK(w.looks == looks, "pad: the text field is not even asked for");
     [w.events removeAllObjects];
     ok = YES;
-    for (NSNumber *x in @[@0, @-1, @17, @18, @256, @257, @1446, @INT_MAX, @INT_MIN]) ok = ok && !Pad(h, x.intValue);
-    for (NSNumber *y in @[@0, @1445, @1447, @-1446, @(1446 + 65536), @INT_MAX]) for (int x = 1; x <= 16; x++) ok = ok && ![h input:@"padKey" x:x y:y.intValue];
+    for (NSNumber *x in @[@0, @-1, @19, @20, @256, @257, @1446, @INT_MAX, @INT_MIN]) ok = ok && !Pad(h, x.intValue);
+    for (NSNumber *y in @[@0, @1445, @1447, @-1446, @(1446 + 65536), @INT_MAX]) for (int x = 1; x <= 18; x++) ok = ok && ![h input:@"padKey" x:x y:y.intValue];
     for (NSString *bad in @[@"padkey", @"PadKey", @"padKey ", @" padKey", @"padKey1", @"padKey\n", @"pad", @""]) ok = ok && ![h input:bad x:1 y:1446];
     __block BOOL other = YES;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -524,7 +535,7 @@ static void TestBurst(void) {
 
     // Together with other actions.
     w.held = YES; ok = Pad(h, 5) && ![h input:@"padBurst" x:X(5, 0, 5) y:1446]; w.held = NO; Spin(0.05);
-    w.held = YES; ok = ok && Burst(h, 5, 5, 5) && !Pad(h, 17); w.held = NO; Spin(0.05);
+    w.held = YES; ok = ok && Burst(h, 5, 5, 5) && !Pad(h, 19); w.held = NO; Spin(0.05);
     CHECK(ok && !w.events.count, "burst: a bad request drops what waits, both ways");
     w.field = @"field";
     w.held = YES; ok = Text(h, @"文") && !Burst(h, 5, 5, 5); w.held = NO; Spin(0.05);
@@ -845,7 +856,7 @@ static void TestHaas(void) {
     }
 
     // Reasons for a NO.
-    ok = !Pad(h, 17) && !h.lastHaasRefusal && ![h input:@"padKey" x:10 y:0] && h.lastHaasRefusal == 3;
+    ok = !Pad(h, 19) && !h.lastHaasRefusal && ![h input:@"padKey" x:10 y:0] && h.lastHaasRefusal == 3;
     ok = ok && Pad(h, 11) && !h.lastHaasRefusal && ![h input:@"padKey" x:11 y:1447] && h.lastHaasRefusal == 3;
     Spin(0.1); clear();
     w.secret = YES; ok = ok && !Pad(h, 10) && h.lastHaasRefusal == 6 && !Pad(h, 5) && h.lastHaasRefusal == 6; w.secret = NO;
