@@ -232,10 +232,10 @@ static void TestEveryChange(void) {
     printf("Single changes: %ld packets, %ld changed copies\n", packets, changes);
 }
 
-// Pad keys: opcode 13, x = 1..11, y = 1446.
+// Pad keys: opcode 13, x = 1..16, y = 1446.
 static void TestPadKeys(NSString *path) {
     NSDictionary *v = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] options:0 error:nil];
-    CHECK([v[@"padKey"] count] == 16);
+    CHECK([v[@"padKey"] count] == 21);
     NSString *got;
     MKLink *link = NewLink();
     [link start:Record];
@@ -276,7 +276,7 @@ static void TestPadKeys(NSString *path) {
         got = Take(); CHECK([got isEqual:([NSString stringWithFormat:@"%@|%@", want, want])], @"%@ twice gave %@", keys, got);
     }
 
-    // Every x and y with a correct check: 33 packets are legal and no other.
+    // Every x and y with a correct check: 48 packets are legal and no other.
     MKLinkParser *parser = [MKLinkParser new];
     int legal = 0;
     for (int role = 0; role <= 15; role++) for (int i = 0; i < 4096 + 14 * 4096; i++) {
@@ -284,13 +284,13 @@ static void TestPadKeys(NSString *path) {
         if (role > 3 && i % 7) continue; // the role alone refuses these
         int keys[10] = { MKLinkPrefix, 13, role, x >> 8, x >> 4 & 15, x & 15, y >> 8, y >> 4 & 15, y & 15 };
         keys[9] = ReferenceCheck(keys + 1);
-        BOOL want = role >= 1 && role <= 3 && x >= 1 && x <= 11 && y == 1446;
+        BOOL want = role >= 1 && role <= 3 && x >= 1 && x <= 16 && y == 1446;
         MKLinkPacket p = { -1, -1, -1, -1, 0 };
         CHECK(Feed(parser, keys, &p) == want && (MKLinkEncode(13, role, x, y) != nil) == want, @"role %d %d %d", role, x, y);
         CHECK(want ? p.op == 13 && p.role == role && p.x == x && p.y == y : p.op == -1, @"role %d %d %d", role, x, y);
         legal += want && i < 4096;
     }
-    CHECK(legal == 33, @"%d", legal);
+    CHECK(legal == 48, @"%d", legal);
     CHECK([MKLinkActionName(13) isEqual:@"padKey"] && !MKLinkActionName(10) && !MKLinkActionName(12) && !MKLinkActionName(14) && !MKLinkActionName(15));
     CHECK(!MKLinkEncode(13, 1, -1, 1446) && !MKLinkEncode(13, 1, 4096 + 5, 1446) && !MKLinkEncode(13, 1, 5, 4096 + 1446));
 
@@ -687,18 +687,25 @@ static void ListBursts(void) {
 }
 static void TestFlowPackets(void) {
     MKLinkParser *legacy = [MKLinkParser new], *flow = [[MKLinkParser alloc] initWithPrefix:MKLinkFlowPrefix];
-    long packets = 0, changes = 0, swaps = 0, bursts = 0;
+    long packets = 0, changes = 0, swaps = 0, bursts = 0, sides = 0;
     for (int role = 0; role <= 15; role++) for (int gx = 0; gx < 16; gx++) for (int gy = 0; gy < 16; gy++) for (int step = 0; step < 16; step++) {
         int longer[8] = { 0, 0, 0, 0, role, gx, gy, step }; // leading zeros add nothing to the check
         int keys[6] = { MKLinkFlowPrefix, role, gx, gy, step, ReferenceCheck(longer) };
         MKLinkPacket p = { -1, -1, -1, -1, 0 };
+        int x = (int)floor((gx + 0.5) * 1440 / 16), y = (int)floor((gy + 0.5) * 1976 / 16);
+        if (role >= 5 && role <= 7) { // 4 + role: the same scroll, sideways
+            CHECK(FeedFlow(legacy, flow, keys, &p) == 1 && p.op == 48 + step && p.role == role - 4 && p.x == x && p.y == y, @"side %d %d %d %d", role, gx, gy, step);
+            NSString *sent = MKLinkEncodeSideFlow(role - 4, x, y, step);
+            for (int i = 0; i < 6; i++) CHECK(MKLinkKeyForLetter([sent characterAtIndex:(NSUInteger)i]) == keys[i]);
+            sides++;
+            continue;
+        }
         if (role < 1 || role > 3) { // never a scroll: a burst when it is one of the listed ones, else nothing
             BOOL want = sBurst[role][gx][gy][step];
             CHECK(FeedFlow(legacy, flow, keys, &p) == want && p.op == (want ? 32 : -1), @"%d %d %d %d", role, gx, gy, step);
             bursts += want;
             continue;
         }
-        int x = (int)floor((gx + 0.5) * 1440 / 16), y = (int)floor((gy + 0.5) * 1976 / 16);
         CHECK(FeedFlow(legacy, flow, keys, &p) == 1 && p.op == 16 + step && p.role == role && p.x == x && p.y == y, @"%d %d %d %d", role, gx, gy, step);
         NSString *sent = MKLinkEncodeFlow(role, x, y, step); // the center of a cell is in that cell
         for (int i = 0; i < 6; i++) CHECK(MKLinkKeyForLetter([sent characterAtIndex:(NSUInteger)i]) == keys[i]);
@@ -717,7 +724,9 @@ static void TestFlowPackets(void) {
         CHECK(FeedFlow(legacy, flow, swapped, &p) == 1 && p.op == 16 + keys[5] && p.role == role && p.x == x && p.y == y);
         swaps += keys[4] != keys[5];
     }
-    printf("Flow: %ld packets, %ld changed copies, known limit: %ld swaps of step and check accepted\n", packets, changes, swaps);
+    CHECK(sides == 3 * 16 * 16 * 16);
+    CHECK(!MKLinkEncodeSideFlow(0, 0, 0, 0) && !MKLinkEncodeSideFlow(4, 0, 0, 0) && !MKLinkEncodeSideFlow(1, 0, 0, 16) && !MKLinkEncodeSideFlow(1, 0, 0, -1));
+    printf("Flow: %ld packets, %ld sideways, %ld changed copies, known limit: %ld swaps of step and check accepted\n", packets, sides, changes, swaps);
     CHECK(packets == 3 * 4096 && bursts == 774, @"%ld %ld", packets, bursts);
     CHECK([MKLinkEncodeFlow(1, -5, 1e9, 0) isEqual:MKLinkEncodeFlow(1, 0, 1975, 0)], @"clamped");
     CHECK(!MKLinkEncodeFlow(0, 0, 0, 0) && !MKLinkEncodeFlow(4, 0, 0, 0) && !MKLinkEncodeFlow(1, 0, 0, -1) && !MKLinkEncodeFlow(1, 0, 0, 16));
@@ -773,6 +782,7 @@ static void TestBurstPackets(NSString *path) {
         CHECK((MKLinkEncodeBurst(role, a, b, c) != nil) == want, @"%d %d %d %d", role, a, b, c);
     }
     CHECK([MKLinkActionName(32) isEqual:@"padBurst"] && [MKLinkActionName(31) isEqual:@"flow15"] && !MKLinkActionName(33) && !MKLinkActionName(-1));
+    CHECK([MKLinkActionName(48) isEqual:@"hflow0"] && [MKLinkActionName(63) isEqual:@"hflow15"] && !MKLinkActionName(47) && !MKLinkActionName(64));
     CHECK(!MKLinkEncode(32, 1, 0x555, 1446) && !MKLinkEncode(16, 1, 0, 0), @"internal numbers never go on the wire");
 }
 

@@ -266,19 +266,21 @@ static BOOL Near(CGPoint a, CGPoint b) { return fabs(a.x - b.x) < 0.01 && fabs(a
 static void Clear(FakeWorld *w) { [w.events removeAllObjects]; [w.locals removeAllObjects]; }
 
 // One letter per event: B began, C changed, E ended with zero. "?" is anything else, including a wrong delta or phase.
-static NSString *Phases(FakeWorld *w) {
+static NSString *PhasesOn(FakeWorld *w, BOOL side) {
     NSMutableString *out = [NSMutableString string];
     for (id o in w.events) {
         CGEventRef e = (__bridge CGEventRef)o;
-        int64_t d = CGEventGetIntegerValueField(e, kCGScrollWheelEventPointDeltaAxis1);
+        int64_t d = CGEventGetIntegerValueField(e, side ? kCGScrollWheelEventPointDeltaAxis2 : kCGScrollWheelEventPointDeltaAxis1);
         NSEvent *n = CGEventGetType(e) == kCGEventScrollWheel ? [NSEvent eventWithCGEvent:e] : nil;
-        BOOL ok = n && n.hasPreciseScrollingDeltas && n.momentumPhase == NSEventPhaseNone && n.scrollingDeltaY == d && n.scrollingDeltaX == 0 &&
-                  fabs(CGEventGetDoubleValueField(e, kCGScrollWheelEventFixedPtDeltaAxis1) - d / 10.0) < 0.001;
+        BOOL ok = n && n.hasPreciseScrollingDeltas && n.momentumPhase == NSEventPhaseNone &&
+                  (side ? n.scrollingDeltaX == d && n.scrollingDeltaY == 0 : n.scrollingDeltaY == d && n.scrollingDeltaX == 0) &&
+                  fabs(CGEventGetDoubleValueField(e, side ? kCGScrollWheelEventFixedPtDeltaAxis2 : kCGScrollWheelEventFixedPtDeltaAxis1) - d / 10.0) < 0.001;
         NSString *s = !ok ? @"?" : n.phase == NSEventPhaseBegan && d ? @"B" : n.phase == NSEventPhaseChanged && d ? @"C" : n.phase == NSEventPhaseEnded && !d ? @"E" : @"?";
         [out appendString:s];
     }
     return out;
 }
+static NSString *Phases(FakeWorld *w) { return PhasesOn(w, NO); }
 
 static BOOL Match(FakeWorld *w, NSString *pattern) {
     return [Phases(w) rangeOfString:[NSString stringWithFormat:@"^(%@)$", pattern] options:NSRegularExpressionSearch].location == 0;
@@ -646,6 +648,19 @@ static void TestFlow(void) {
     ok = ScrollSum(w) == -216 && Match(w, @"BC+");
     Spin(kDone - kMoved);
     CHECK(ok && Match(w, @"BC+E") && ScrollSum(w) == -216, "flow: moved within its time, closed a little later");
+
+    Clear(w);
+    [h input:@"hflow7" x:765 y:1049]; Spin(kDone);
+    ok = [PhasesOn(w, YES) rangeOfString:@"^BC+E$" options:NSRegularExpressionSearch].location == 0 && ScrollSum(w) == 0 && Aimed(w, CGPointMake(522.75, 530.75), CGPointMake(382.75, 524.75));
+    int side = 0;
+    for (id e in w.events) side += (int)CGEventGetIntegerValueField((__bridge CGEventRef)e, kCGScrollWheelEventPointDeltaAxis2);
+    CHECK(ok && side == -216, "hflow: the same scroll, sideways only, same point and target");
+    Clear(w);
+    ok = YES;
+    for (NSString *bad in @[ @"hflow", @"hflow16", @"hflow01", @"Hflow1", @"hFlow1", @"hflow1 ", @"xflow1" ]) ok = ok && ![h input:bad x:765 y:1049];
+    ok = ok && ![h input:@"hflow1" x:1440 y:0];
+    Spin(0.2);
+    CHECK(ok && w.events.count == 0, "hflow: only the 16 exact names, only inside");
 
     // Trains on the real clock.
     Clear(w);

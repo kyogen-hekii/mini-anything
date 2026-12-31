@@ -1,7 +1,8 @@
 #import <Cocoa/Cocoa.h>
 @interface MKLink : NSObject
-- (BOOL)start:(void (^)(NSString *action,int x,int y))handler; // register while overlay active only, NO on failure. handler main. actions as Hub ("flow0".."flow15" included) plus "rex","web","claude","stop".
-// "padKey": one key press, x = 1 left, 2 down, 3 up, 4 right, 5 Backspace, 6 ForwardDelete, 7 Return, 8 Esc, 9 Tab, 10 Haas toggle, 11 Haas cancel. y is always 1446, not a position.
+- (BOOL)start:(void (^)(NSString *action,int x,int y))handler; // register while overlay active only, NO on failure. handler main. actions as Hub ("flow0".."flow15" and "hflow0".."hflow15" included) plus "rex","web","claude","stop".
+// "padKey": one key press, x = 1 left, 2 down, 3 up, 4 right, 5 Backspace, 6 ForwardDelete, 7 Return, 8 Esc, 9 Tab, 10 Haas toggle, 11 Haas cancel,
+// 12 Cmd+C, 13 Cmd+V, 14 Cmd+X, 15 Cmd+A, 16 Cmd+Z. y is always 1446, not a position.
 // "padBurst": one to three key presses in order, a then b then c. x = a<<8 | b<<4 | c, each 1..6 as in padKey, b and c 0 = none. y is always 1446.
 - (void)setRole:(int)role; // 0 during transitions rejects actions except stop; positive when ready, resets parser
 - (void)stop;
