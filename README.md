@@ -1,10 +1,10 @@
 ﻿# mini-anything
 
-## [MiniKVM Portrait 0.4.6（Mac・iPad）](MiniKVM-Portrait-Mac/はじめに.md)
+## [MiniKVM Portrait 0.4.7（Mac・iPad）](MiniKVM-Portrait-Mac/はじめに.md)
 
-[Mac用ZIPとiPad用TXTをダウンロード](https://github.com/kyogen-hekii/mini-anything/releases/tag/portrait-v0.4.6)
+[Mac用ZIPとiPad用TXTをダウンロード](https://github.com/kyogen-hekii/mini-anything/releases/tag/portrait-v0.4.7)
 
-iPad miniの縦画面でRex、Chrome、Claude Desktopのウィンドウを切り替え、下部の矢印・BS・Delの連打と長押し、⌘C・⌘Vなどの編集ショートカット、拡大・縮小、左右スワイプの横スクロール、Haas Dictationの音声入力を使える試用版です。[音声入力の初期設定](MiniKVM-Portrait-Mac/音声入力.md)を確認してください。Macアプリと[iPad用ブックマーク](MiniKVM-Portrait-Mac/iPad/bookmark.txt)は、ともに0.4.6を使用してください。
+iPad miniの縦画面でRex、Chrome、Claude Desktopのウィンドウを切り替え、追随を速めたスクロール、3段階のスクロール量、2本指ピンチによる拡大・縮小、下部の矢印・BS・Delの連打と長押し、⌘C・⌘Vなどの編集ショートカット、左右スワイプの横スクロール、Haas Dictationの音声入力を使える試用版です。[音声入力の初期設定](MiniKVM-Portrait-Mac/音声入力.md)を確認してください。Macアプリと[iPad用ブックマーク](MiniKVM-Portrait-Mac/iPad/bookmark.txt)は、ともに0.4.7を使用してください。
 
 公開版のブックマークを使う前に、手元のコピーで `comet.example.invalid` または `comet-alt.example.invalid` を実際の接続先ホスト名かIPアドレスに置き換えてください。接続先を設定したファイルは公開しないでください。
 
