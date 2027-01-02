@@ -94,12 +94,12 @@ static double MKEase(double t) {
     return 1 - r * r * r;
 }
 
-// Flow packets come every 112 to 128 ms while a finger moves, at times up to 145. Each plays at an even speed for
-// 147 ms, then slows to a stop within 18 ms. In a train the next packet comes before that slowdown shows. Its motion
-// starts at the last tick, up to a frame before the packet, so the 147 ms have to cover that frame as well.
-static const double kMKFlowTime = 0.165;
-static const double kMKFlowEven = 0.147;
-static const double kMKFlowWait = 0.1; // the gesture then stays open this long, so a packet up to 250 ms after the last does not split it
+// Flow packets come about every 80 to 100 ms while a finger moves, at times up to 120. Each plays at an even speed for
+// 145 ms, then slows to a stop within 10 ms. In a train the next packet comes before that slowdown shows. Its motion
+// starts at the last tick, up to a frame before the packet, so the 145 ms have to cover that frame as well.
+static const double kMKFlowTime = 0.155;
+static const double kMKFlowEven = 0.145;
+static const double kMKFlowWait = 0.1; // the gesture then stays open this long, so a packet up to 255 ms after the last does not split it
 static const double kMKFrame = 1.0 / 60;
 static const double kMKLead = 0.010; // a flow from rest starts this far back, less than a frame, so it can move at once without a jump
 static const double kMKFocusWait = 0.4; // the first picture waits at most this long for focus
